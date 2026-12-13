@@ -36,6 +36,10 @@ func (s *Store) migrate() error {
 		}
 		applied[v] = true
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 
 	entries, err := fs.Glob(migrationsFS, "migrations/*.sql")

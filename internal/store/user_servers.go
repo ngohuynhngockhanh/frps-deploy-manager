@@ -59,9 +59,9 @@ func (st *Store) ListServersForUser(userID int64) ([]Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.DashPassword = st.openStr(s.DashPassword)
-		s.CFToken = st.openStr(s.CFToken)
-		s.CFToken2 = st.openStr(s.CFToken2)
+		if err := st.openServerSecrets(&s); err != nil {
+			return nil, err
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()

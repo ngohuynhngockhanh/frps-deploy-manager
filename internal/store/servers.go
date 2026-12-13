@@ -76,6 +76,33 @@ func b2i(b bool) int {
 	return 0
 }
 
+func (st *Store) sealServerSecrets(s Server) (dashPw, cfTok, cfTok2 string, err error) {
+	if dashPw, err = st.sealStr(s.DashPassword, "servers.dash_password"); err != nil {
+		return "", "", "", err
+	}
+	if cfTok, err = st.sealStr(s.CFToken, "servers.cf_token"); err != nil {
+		return "", "", "", err
+	}
+	if cfTok2, err = st.sealStr(s.CFToken2, "servers.cf_token2"); err != nil {
+		return "", "", "", err
+	}
+	return dashPw, cfTok, cfTok2, nil
+}
+
+func (st *Store) openServerSecrets(s *Server) error {
+	var err error
+	if s.DashPassword, err = st.openStr(s.DashPassword, "servers.dash_password"); err != nil {
+		return err
+	}
+	if s.CFToken, err = st.openStr(s.CFToken, "servers.cf_token"); err != nil {
+		return err
+	}
+	if s.CFToken2, err = st.openStr(s.CFToken2, "servers.cf_token2"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // CreateServer inserts a server and returns it with ID/CreatedAt populated.
 func (st *Store) CreateServer(s Server) (Server, error) {
 	if s.CreatedAt == 0 {
@@ -93,6 +120,10 @@ func (st *Store) CreateServer(s Server) (Server, error) {
 	if s.MaxPortsPerClient == 0 {
 		s.MaxPortsPerClient = 50
 	}
+	dashPw, cfTok, cfTok2, err := st.sealServerSecrets(s)
+	if err != nil {
+		return Server{}, err
+	}
 	res, err := st.db.Exec(`INSERT INTO servers
 		(name, host, ssh_port, ssh_user, auth_kind, key_ref, host_key, project, remote_base,
 		 domain, bind_port, dashboard_port, vhost_http_port, fpmu_port, dash_user, dash_password,
@@ -101,10 +132,10 @@ func (st *Store) CreateServer(s Server) (Server, error) {
 		 domain2, cf_token2, nat_port_start, nat_port_end, max_ports_per_client)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.Name, s.Host, s.SSHPort, s.SSHUser, s.AuthKind, s.KeyRef, s.HostKey, s.Project, s.RemoteBase,
-		s.Domain, s.BindPort, s.DashboardPort, s.VhostHTTPPort, s.FpmuPort, s.DashUser, st.sealStr(s.DashPassword),
+		s.Domain, s.BindPort, s.DashboardPort, s.VhostHTTPPort, s.FpmuPort, s.DashUser, dashPw,
 		s.CertEmail, s.FrpsVersion, s.Status, s.LastDeployedAt, s.CreatedAt,
-		s.BindUDPPort, s.VhostHTTPSPort, b2i(s.TCPMux), s.TCPMuxHTTPConnectPort, st.sealStr(s.CFToken),
-		s.Domain2, st.sealStr(s.CFToken2), s.NatPortStart, s.NatPortEnd, s.MaxPortsPerClient)
+		s.BindUDPPort, s.VhostHTTPSPort, b2i(s.TCPMux), s.TCPMuxHTTPConnectPort, cfTok,
+		s.Domain2, cfTok2, s.NatPortStart, s.NatPortEnd, s.MaxPortsPerClient)
 	if err != nil {
 		return Server{}, fmt.Errorf("insert server: %w", err)
 	}
@@ -119,10 +150,13 @@ func (st *Store) GetServer(id int64) (Server, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNotFound
 	}
-	s.DashPassword = st.openStr(s.DashPassword)
-	s.CFToken = st.openStr(s.CFToken)
-	s.CFToken2 = st.openStr(s.CFToken2)
-	return s, err
+	if err != nil {
+		return Server{}, err
+	}
+	if err := st.openServerSecrets(&s); err != nil {
+		return Server{}, err
+	}
+	return s, nil
 }
 
 // ListServers returns all servers ordered by name.
@@ -138,9 +172,9 @@ func (st *Store) ListServers() ([]Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.DashPassword = st.openStr(s.DashPassword)
-		s.CFToken = st.openStr(s.CFToken)
-		s.CFToken2 = st.openStr(s.CFToken2)
+		if err := st.openServerSecrets(&s); err != nil {
+			return nil, err
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -148,6 +182,10 @@ func (st *Store) ListServers() ([]Server, error) {
 
 // UpdateServer overwrites the mutable fields of an existing server.
 func (st *Store) UpdateServer(s Server) error {
+	dashPw, cfTok, cfTok2, err := st.sealServerSecrets(s)
+	if err != nil {
+		return err
+	}
 	res, err := st.db.Exec(`UPDATE servers SET
 		name=?, host=?, ssh_port=?, ssh_user=?, auth_kind=?, key_ref=?, host_key=?, project=?,
 		remote_base=?, domain=?, bind_port=?, dashboard_port=?, vhost_http_port=?, fpmu_port=?,
@@ -157,12 +195,65 @@ func (st *Store) UpdateServer(s Server) error {
 		WHERE id=?`,
 		s.Name, s.Host, s.SSHPort, s.SSHUser, s.AuthKind, s.KeyRef, s.HostKey, s.Project,
 		s.RemoteBase, s.Domain, s.BindPort, s.DashboardPort, s.VhostHTTPPort, s.FpmuPort,
-		s.DashUser, st.sealStr(s.DashPassword), s.CertEmail, s.FrpsVersion, s.Status, s.LastDeployedAt,
-		s.BindUDPPort, s.VhostHTTPSPort, b2i(s.TCPMux), s.TCPMuxHTTPConnectPort, st.sealStr(s.CFToken),
-		s.Domain2, st.sealStr(s.CFToken2), s.NatPortStart, s.NatPortEnd, s.MaxPortsPerClient,
+		s.DashUser, dashPw, s.CertEmail, s.FrpsVersion, s.Status, s.LastDeployedAt,
+		s.BindUDPPort, s.VhostHTTPSPort, b2i(s.TCPMux), s.TCPMuxHTTPConnectPort, cfTok,
+		s.Domain2, cfTok2, s.NatPortStart, s.NatPortEnd, s.MaxPortsPerClient,
 		s.ID)
 	if err != nil {
 		return fmt.Errorf("update server: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateServerHostKey updates only the pinned SSH host key of a server.
+func (st *Store) UpdateServerHostKey(id int64, hostKey string) error {
+	res, err := st.db.Exec(`UPDATE servers SET host_key = ? WHERE id = ?`, hostKey, id)
+	if err != nil {
+		return fmt.Errorf("update server host key: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateServerDashPassword seals and updates only the dashboard password of a server.
+func (st *Store) UpdateServerDashPassword(id int64, dashPassword string) error {
+	sealed, err := st.sealStr(dashPassword, "servers.dash_password")
+	if err != nil {
+		return err
+	}
+	res, err := st.db.Exec(`UPDATE servers SET dash_password = ? WHERE id = ?`, sealed, id)
+	if err != nil {
+		return fmt.Errorf("update server dash password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateServerStatus updates only the status column of a server.
+func (st *Store) UpdateServerStatus(id int64, status string) error {
+	res, err := st.db.Exec(`UPDATE servers SET status = ? WHERE id = ?`, status, id)
+	if err != nil {
+		return fmt.Errorf("update server status: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateServerDeployResult updates status, frps_version, and last_deployed_at for a server.
+func (st *Store) UpdateServerDeployResult(id int64, status, frpsVersion string, deployedAt int64) error {
+	res, err := st.db.Exec(`UPDATE servers SET status = ?, frps_version = ?, last_deployed_at = ? WHERE id = ?`,
+		status, frpsVersion, deployedAt, id)
+	if err != nil {
+		return fmt.Errorf("update server deploy result: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound

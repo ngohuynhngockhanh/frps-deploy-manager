@@ -124,3 +124,22 @@ func (st *Store) DeleteFrpUser(id int64) error {
 	}
 	return nil
 }
+
+// CountFrpUsersByServer returns the number of frp users per server_id.
+func (st *Store) CountFrpUsersByServer() (map[int64]int, error) {
+	rows, err := st.db.Query(`SELECT server_id, COUNT(*) FROM frp_users GROUP BY server_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int)
+	for rows.Next() {
+		var sid int64
+		var n int
+		if err := rows.Scan(&sid, &n); err != nil {
+			return nil, err
+		}
+		out[sid] = n
+	}
+	return out, rows.Err()
+}

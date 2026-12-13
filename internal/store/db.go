@@ -5,7 +5,10 @@ package store
 import (
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 
 	_ "modernc.org/sqlite" // pure-Go driver, registers "sqlite"
 )
@@ -18,6 +21,13 @@ type Sealer interface {
 	Open([]byte) ([]byte, error)
 }
 
+// AADSealer is an optional extension of Sealer that binds ciphertexts to
+// additional authenticated data (e.g. table/column context).
+type AADSealer interface {
+	SealWithAAD(plaintext, aad []byte) ([]byte, error)
+	OpenWithAAD(blob, aad []byte) ([]byte, error)
+}
+
 // Store wraps the database handle and exposes typed CRUD methods.
 type Store struct {
 	db     *sql.DB
@@ -27,32 +37,64 @@ type Store struct {
 // SetSealer enables encryption-at-rest for stored secrets (dashboard passwords).
 func (st *Store) SetSealer(s Sealer) { st.sealer = s }
 
-// sealStr returns an "enc:"-prefixed sealed value; passthrough if no sealer/empty.
-func (st *Store) sealStr(s string) string {
-	if st.sealer == nil || s == "" {
-		return s
+// sealStr seals a non-empty value when a sealer is configured. When the sealer
+// supports AAD it writes "enc2:"+base64(...) bound to aad; otherwise "enc:".
+// It fails closed on encryption errors and never returns plaintext on error.
+func (st *Store) sealStr(val, aad string) (string, error) {
+	if st.sealer == nil || val == "" {
+		return val, nil
 	}
-	b, err := st.sealer.Seal([]byte(s))
+	if as, ok := st.sealer.(AADSealer); ok {
+		b, err := as.SealWithAAD([]byte(val), []byte(aad))
+		if err != nil {
+			return "", fmt.Errorf("seal %s: %w", aad, err)
+		}
+		return "enc2:" + b64.EncodeToString(b), nil
+	}
+	b, err := st.sealer.Seal([]byte(val))
 	if err != nil {
-		return s
+		return "", fmt.Errorf("seal %s: %w", aad, err)
 	}
-	return "enc:" + b64.EncodeToString(b)
+	return "enc:" + b64.EncodeToString(b), nil
 }
 
-// openStr reverses sealStr; legacy plaintext (no "enc:" prefix) passes through.
-func (st *Store) openStr(s string) string {
-	if st.sealer == nil || len(s) < 4 || s[:4] != "enc:" {
-		return s
+// openStr reverses sealStr. "enc2:" blobs are authenticated against aad, legacy
+// "enc:" blobs are opened with nil AAD, and non-prefixed strings pass through.
+// Fails closed on decode/GCM errors or missing sealer for prefixed blobs.
+func (st *Store) openStr(val, aad string) (string, error) {
+	if strings.HasPrefix(val, "enc2:") {
+		if st.sealer == nil {
+			return "", fmt.Errorf("open %s: sealer not configured", aad)
+		}
+		as, ok := st.sealer.(AADSealer)
+		if !ok {
+			return "", fmt.Errorf("open %s: sealer does not support AAD", aad)
+		}
+		raw, err := b64.DecodeString(val[len("enc2:"):])
+		if err != nil {
+			return "", fmt.Errorf("decode %s: %w", aad, err)
+		}
+		pt, err := as.OpenWithAAD(raw, []byte(aad))
+		if err != nil {
+			return "", fmt.Errorf("open %s: %w", aad, err)
+		}
+		return string(pt), nil
 	}
-	raw, err := b64.DecodeString(s[4:])
-	if err != nil {
-		return s
+	if strings.HasPrefix(val, "enc:") {
+		if st.sealer == nil {
+			return "", fmt.Errorf("open %s: sealer not configured", aad)
+		}
+		raw, err := b64.DecodeString(val[len("enc:"):])
+		if err != nil {
+			return "", fmt.Errorf("decode %s: %w", aad, err)
+		}
+		pt, err := st.sealer.Open(raw)
+		if err != nil {
+			return "", fmt.Errorf("open %s: %w", aad, err)
+		}
+		return string(pt), nil
 	}
-	pt, err := st.sealer.Open(raw)
-	if err != nil {
-		return s
-	}
-	return string(pt)
+	return val, nil
 }
 
 // Open opens (creating if needed) the SQLite database at path with WAL,
@@ -75,11 +117,30 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	// Purge freed pages (may retain old plaintext secrets from before sealing).
-	// In WAL mode, checkpoint+truncate first so VACUUM fully reclaims them.
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	_, _ = db.Exec("VACUUM")
+	_, _ = db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
+	if err := chmodDBFiles(path); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("chmod db files: %w", err)
+	}
 	return s, nil
+}
+
+func chmodDBFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && info.Mode().Perm() != 0o600 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // DB exposes the raw handle for packages that need it (e.g. sessions).

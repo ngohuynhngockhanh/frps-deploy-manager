@@ -35,6 +35,11 @@ func LoadOrCreateSealer(keyPath string) (*Sealer, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	if info, statErr := os.Stat(keyPath); statErr == nil && info.Mode().Perm() != 0o600 {
+		if chmodErr := os.Chmod(keyPath, 0o600); chmodErr != nil {
+			return nil, fmt.Errorf("chmod master key: %w", chmodErr)
+		}
+	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(key))
 	}
@@ -49,21 +54,31 @@ func LoadOrCreateSealer(keyPath string) (*Sealer, error) {
 	return &Sealer{aead: aead}, nil
 }
 
-// Seal returns nonce||ciphertext for plaintext.
+// Seal returns nonce||ciphertext for plaintext (with nil AAD).
 func (s *Sealer) Seal(plaintext []byte) ([]byte, error) {
+	return s.SealWithAAD(plaintext, nil)
+}
+
+// Open decrypts a nonce||ciphertext blob produced by Seal (with nil AAD).
+func (s *Sealer) Open(blob []byte) ([]byte, error) {
+	return s.OpenWithAAD(blob, nil)
+}
+
+// SealWithAAD returns nonce||ciphertext for plaintext authenticated with aad.
+func (s *Sealer) SealWithAAD(plaintext, aad []byte) ([]byte, error) {
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	return s.aead.Seal(nonce, nonce, plaintext, nil), nil
+	return s.aead.Seal(nonce, nonce, plaintext, aad), nil
 }
 
-// Open decrypts a nonce||ciphertext blob produced by Seal.
-func (s *Sealer) Open(blob []byte) ([]byte, error) {
+// OpenWithAAD decrypts a nonce||ciphertext blob produced by SealWithAAD.
+func (s *Sealer) OpenWithAAD(blob, aad []byte) ([]byte, error) {
 	ns := s.aead.NonceSize()
 	if len(blob) < ns {
 		return nil, errors.New("sealed blob too short")
 	}
 	nonce, ct := blob[:ns], blob[ns:]
-	return s.aead.Open(nil, nonce, ct, nil)
+	return s.aead.Open(nil, nonce, ct, aad)
 }

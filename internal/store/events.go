@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // DeployEvent is one recorded step of a provisioning/cert run.
 type DeployEvent struct {
@@ -43,4 +46,18 @@ func (st *Store) RecentDeployEvents(serverID int64, limit int) ([]DeployEvent, e
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// PruneDeployEvents keeps at most keepPerServer newest deploy events per server.
+func (st *Store) PruneDeployEvents(keepPerServer int) error {
+	if keepPerServer < 0 {
+		return fmt.Errorf("keepPerServer must be >= 0")
+	}
+	_, err := st.db.Exec(`DELETE FROM deploy_events WHERE id IN (
+		SELECT id FROM (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY server_id ORDER BY id DESC) AS rn
+			FROM deploy_events
+		) WHERE rn > ?
+	)`, keepPerServer)
+	return err
 }
