@@ -122,6 +122,9 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 	}
 
 	// 3) Issue wildcard cert (idempotent).
+	if err := ensureCertbotNginxDeployHook(client); err != nil {
+		return store.Cert{}, fmt.Errorf("write certbot deploy hook: %w", err)
+	}
 	cmd := fmt.Sprintf("certbot certonly --dns-cloudflare --dns-cloudflare-credentials %s "+
 		"--dns-cloudflare-propagation-seconds 30 -d %s -d %s --cert-name %s "+
 		"--agree-tos -m %s --non-interactive --keep-until-expiring 2>&1",

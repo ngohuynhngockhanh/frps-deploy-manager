@@ -11,6 +11,22 @@ import (
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/store"
 )
 
+const (
+	certbotDeployHookDir  = "/etc/letsencrypt/renewal-hooks/deploy"
+	certbotDeployHookPath = certbotDeployHookDir + "/reload-nginx.sh"
+	certbotDeployHookBody = "#!/bin/sh\nset -eu\nnginx -t\nsystemctl reload nginx\n"
+	certbotDeployHookMode = 0o755
+)
+
+// ensureCertbotNginxDeployHook installs the certbot deploy hook that tests and
+// reloads nginx whenever a certificate is renewed.
+func ensureCertbotNginxDeployHook(client *ssh.Client) error {
+	if err := client.MkdirAll(certbotDeployHookDir); err != nil {
+		return err
+	}
+	return client.WriteFile(certbotDeployHookPath, []byte(certbotDeployHookBody), certbotDeployHookMode)
+}
+
 func ensureNginxUpgradeMap(client *ssh.Client) error {
 	return client.WriteFile(
 		"/etc/nginx/conf.d/fdm-upgrade.conf",
@@ -87,6 +103,9 @@ func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log Log
 	}
 
 	// 2) certbot issuance (idempotent; won't reissue a still-valid cert).
+	if err := ensureCertbotNginxDeployHook(client); err != nil {
+		return store.Cert{}, fmt.Errorf("write certbot deploy hook: %w", err)
+	}
 	stagingFlag := ""
 	if staging {
 		stagingFlag = " --staging"
@@ -111,18 +130,33 @@ func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log Log
 	return c, nil
 }
 
-// refreshCertFromRemote fetches the live cert PEM for the given domain over
-// sftp, parses it and upserts the record keyed by (server, domain).
+// refreshCertFromRemote fetches the on-disk cert PEM for the given domain over
+// sftp, compares it with the live TLS cert served on 127.0.0.1:443 (reloading
+// nginx if :443 serves an older cert), and upserts the effective record keyed
+// by (server, domain).
 func (d *Deployer) refreshCertFromRemote(client *ssh.Client, s store.Server, domain string) (store.Cert, error) {
 	certPath := "/etc/letsencrypt/live/" + domain + "/cert.pem"
 	pemBytes, err := client.ReadFile(certPath)
 	if err != nil {
 		return store.Cert{}, fmt.Errorf("read cert: %w", err)
 	}
-	c, err := parseCert(pemBytes)
+	diskCert, err := parseCert(pemBytes)
 	if err != nil {
 		return store.Cert{}, err
 	}
+
+	liveCert, haveLive := probeLiveCert(client, domain)
+	if haveLive && liveCert.NotAfter < diskCert.NotAfter {
+		if _, err := client.MustRun("nginx -t && systemctl reload nginx"); err == nil {
+			if reProbed, ok := probeLiveCert(client, domain); ok {
+				liveCert = reProbed
+			} else {
+				haveLive = false
+			}
+		}
+	}
+
+	c := selectEffectiveCert(diskCert, liveCert, haveLive)
 	c.ServerID = s.ID
 	c.Domain = domain
 	c.CertPath = certPath
@@ -130,6 +164,32 @@ func (d *Deployer) refreshCertFromRemote(client *ssh.Client, s store.Server, dom
 		return store.Cert{}, err
 	}
 	return c, nil
+}
+
+// probeLiveCert inspects the TLS certificate served on the remote host's
+// 127.0.0.1:443 for the given SNI domain. Returns (zero, false) if probing or
+// parsing fails.
+func probeLiveCert(client *ssh.Client, domain string) (store.Cert, bool) {
+	cmd := fmt.Sprintf("openssl s_client -servername %s -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509",
+		ssh.ShellQuote(domain))
+	res, err := client.Run(cmd)
+	if err != nil || res.Exit != 0 {
+		return store.Cert{}, false
+	}
+	liveCert, err := parseCert([]byte(res.Stdout))
+	if err != nil {
+		return store.Cert{}, false
+	}
+	return liveCert, true
+}
+
+// selectEffectiveCert returns liveCert when a live probe succeeded and :443 is
+// serving an older cert than diskCert; otherwise it returns diskCert.
+func selectEffectiveCert(diskCert, liveCert store.Cert, haveLive bool) store.Cert {
+	if haveLive && liveCert.NotAfter < diskCert.NotAfter {
+		return liveCert
+	}
+	return diskCert
 }
 
 // RefreshAllCerts re-reads expiry for every deployed server that has a domain.
