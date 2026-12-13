@@ -5,10 +5,12 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 )
 
 //go:embed templates/*.html
@@ -70,11 +72,16 @@ func (r *Renderer) Render(w http.ResponseWriter, page string, data any) error {
 
 // RenderPartial writes a bare partial (e.g. "_testssh.html") for htmx swaps.
 func (r *Renderer) RenderPartial(w http.ResponseWriter, name string, data any) error {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	return r.RenderPartialTo(w, name, data)
+}
+
+// RenderPartialTo writes a bare partial into any io.Writer (e.g. SSE buffers).
+func (r *Renderer) RenderPartialTo(w io.Writer, name string, data any) error {
 	t, ok := r.partials[name]
 	if !ok {
 		return fmt.Errorf("unknown partial %q", name)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	return t.ExecuteTemplate(w, name, data)
 }
 
@@ -87,6 +94,40 @@ func StaticHandler() http.Handler {
 	return http.StripPrefix("/static/", http.FileServer(http.FS(sub)))
 }
 
+var vnZone = time.FixedZone("ICT", 7*3600)
+
 func funcs() template.FuncMap {
-	return template.FuncMap{}
+	return template.FuncMap{
+		"hasPrefix": strings.HasPrefix,
+		"formatTime": func(unix int64) string {
+			if unix <= 0 {
+				return "—"
+			}
+			return time.Unix(unix, 0).In(vnZone).Format("02/01/2006 15:04")
+		},
+		"statusLabel": func(s string) string {
+			switch s {
+			case "ready":
+				return "Sẵn sàng"
+			case "error":
+				return "Lỗi"
+			case "unprovisioned", "draft", "":
+				return "Chưa triển khai"
+			default:
+				return s
+			}
+		},
+		"fieldErr": func(m map[string]string, key string) string {
+			if m == nil {
+				return ""
+			}
+			return m[key]
+		},
+		"minInt": func(a, b int) int {
+			if a < b {
+				return a
+			}
+			return b
+		},
+	}
 }

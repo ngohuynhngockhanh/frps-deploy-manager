@@ -24,11 +24,13 @@ type frpUserRow struct {
 }
 
 type frpUsersView struct {
-	Server  store.Server
-	Users   []frpUserRow
-	NewCred *cred  // shown once after add/rotate (plaintext, unrecoverable later)
-	SyncErr string // non-fatal remote sync error
-	CSRF    string
+	Server    store.Server
+	Users     []frpUserRow
+	NewCred   *cred  // shown once after add/rotate (plaintext, unrecoverable later)
+	Err       string // validation / permission / DB errors
+	SyncErr   string // non-fatal remote sync warning
+	CSRF      string
+	CurrentID int64
 }
 
 // ServerAddr is the address frpc clients dial (domain if set, else host).
@@ -45,7 +47,7 @@ func (d Deps) frpUsersList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	d.renderFrpUsers(w, r, s, nil, "")
+	d.renderFrpUsers(w, r, s, nil, "", "")
 }
 
 // frpUserAdd creates a user, syncs the remote tokens file and restarts fpmu.
@@ -57,11 +59,11 @@ func (d Deps) frpUserAdd(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PostFormValue("username"))
 	token := strings.TrimSpace(r.PostFormValue("token"))
 	if !validFrpName(username) {
-		d.renderFrpUsers(w, r, s, nil, "Username chỉ được chữ/số/._- (không xuống dòng, '=', khoảng trắng).")
+		d.renderFrpUsers(w, r, s, nil, "Tên tài khoản chỉ được chứa chữ, số và ký tự . _ - (tối đa 64 ký tự).", "")
 		return
 	}
 	if token != "" && !validFrpToken(token) {
-		d.renderFrpUsers(w, r, s, nil, "Token không hợp lệ (không xuống dòng/khoảng trắng).")
+		d.renderFrpUsers(w, r, s, nil, "Token không hợp lệ (không xuống dòng, '=' hoặc khoảng trắng).", "")
 		return
 	}
 	if token == "" {
@@ -69,19 +71,19 @@ func (d Deps) frpUserAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	blob, err := d.Sealer.Seal([]byte(token))
 	if err != nil {
-		d.renderFrpUsers(w, r, s, nil, err.Error())
+		d.renderFrpUsers(w, r, s, nil, err.Error(), "")
 		return
 	}
 	if _, err := d.Store.AddFrpUser(s.ID, username, blob, auth.CurrentUserID(r)); err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "UNIQUE") {
-			msg = "A user with that name already exists on this server."
+			msg = "Tên tài khoản này đã tồn tại trên máy chủ."
 		}
-		d.renderFrpUsers(w, r, s, nil, msg)
+		d.renderFrpUsers(w, r, s, nil, msg, "")
 		return
 	}
 	syncErr := d.syncUsers(s)
-	d.renderFrpUsers(w, r, s, &cred{Username: username, Token: token}, syncErr)
+	d.renderFrpUsers(w, r, s, &cred{Username: username, Token: token}, "", syncErr)
 }
 
 // frpUserRotate replaces a user's token.
@@ -95,21 +97,21 @@ func (d Deps) frpUserRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !canManageFrpUser(r, u) {
-		d.renderFrpUsers(w, r, s, nil, "Bạn chỉ được đổi token của FP user do mình tạo.")
+		d.renderFrpUsers(w, r, s, nil, "Bạn chỉ được đổi token của FP user do mình tạo.", "")
 		return
 	}
 	token := randToken()
 	blob, err := d.Sealer.Seal([]byte(token))
 	if err != nil {
-		d.renderFrpUsers(w, r, s, nil, err.Error())
+		d.renderFrpUsers(w, r, s, nil, err.Error(), "")
 		return
 	}
 	if err := d.Store.UpdateFrpToken(u.ID, blob); err != nil {
-		d.renderFrpUsers(w, r, s, nil, err.Error())
+		d.renderFrpUsers(w, r, s, nil, err.Error(), "")
 		return
 	}
 	syncErr := d.syncUsers(s)
-	d.renderFrpUsers(w, r, s, &cred{Username: u.Username, Token: token}, syncErr)
+	d.renderFrpUsers(w, r, s, &cred{Username: u.Username, Token: token}, "", syncErr)
 }
 
 // frpUserDelete removes a user.
@@ -123,32 +125,32 @@ func (d Deps) frpUserDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !canManageFrpUser(r, u) {
-		d.renderFrpUsers(w, r, s, nil, "Bạn chỉ được xóa FP user do mình tạo.")
+		d.renderFrpUsers(w, r, s, nil, "Bạn chỉ được xóa FP user do mình tạo.", "")
 		return
 	}
 	if err := d.Store.DeleteFrpUser(u.ID); err != nil {
-		d.renderFrpUsers(w, r, s, nil, err.Error())
+		d.renderFrpUsers(w, r, s, nil, err.Error(), "")
 		return
 	}
 	syncErr := d.syncUsers(s)
-	d.renderFrpUsers(w, r, s, nil, syncErr)
+	d.renderFrpUsers(w, r, s, nil, "", syncErr)
 }
 
 // --- helpers ---
 
 // syncUsers pushes tokens to the remote only when the server is deployed.
-// Returns a user-facing message on failure (non-fatal — DB is source of truth).
+// Returns a user-facing warning on failure (non-fatal — DB is source of truth).
 func (d Deps) syncUsers(s store.Server) string {
 	if s.Status != "ready" {
-		return "Saved. Server not deployed yet — will apply on next deploy."
+		return "Đã lưu vào cơ sở dữ liệu. Máy chủ chưa triển khai — sẽ áp dụng ở lần Deploy tiếp theo."
 	}
 	if err := d.Deployer.SyncFrpUsers(s); err != nil {
-		return "Saved to DB, but remote sync failed: " + err.Error()
+		return "Đã lưu vào cơ sở dữ liệu, nhưng đồng bộ lên máy chủ thất bại: " + err.Error()
 	}
 	return ""
 }
 
-func (d Deps) renderFrpUsers(w http.ResponseWriter, r *http.Request, s store.Server, nc *cred, syncErr string) {
+func (d Deps) renderFrpUsers(w http.ResponseWriter, r *http.Request, s store.Server, nc *cred, errMsg, syncErr string) {
 	users, err := d.Store.ListFrpUsers(s.ID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -168,7 +170,15 @@ func (d Deps) renderFrpUsers(w http.ResponseWriter, r *http.Request, s store.Ser
 		}
 		rows = append(rows, frpUserRow{FrpUser: u, Token: tok, CanManage: manageable})
 	}
-	view := frpUsersView{Server: s, Users: rows, NewCred: nc, SyncErr: syncErr, CSRF: auth.CSRFToken(r)}
+	view := frpUsersView{
+		Server:    s,
+		Users:     rows,
+		NewCred:   nc,
+		Err:       errMsg,
+		SyncErr:   syncErr,
+		CSRF:      auth.CSRFToken(r),
+		CurrentID: auth.CurrentUserID(r),
+	}
 	if err := d.Render.RenderPartial(w, "_frpusers.html", view); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}

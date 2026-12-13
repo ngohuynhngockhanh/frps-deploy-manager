@@ -1,36 +1,147 @@
-{{define "title"}}Máy chủ · iNut FRPS{{end}}
+{{define "title"}}Máy chủ FRPS · iNut FRPS{{end}}
 {{define "content"}}
 <div class="page-canvas">
-  <section class="hero">
-    <div class="hero-copy"><span class="eyebrow">FRPS CONTROL PLANE</span><h1>Hạ tầng xuyên NAT,<br>kiểm soát trong một nơi.</h1><p>Theo dõi máy chủ, chứng chỉ và tài khoản truy cập FRP theo từng site.</p></div>
-    {{if .IsAdmin}}<a class="btn hero-action" href="/servers/new"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Thêm máy chủ</span></a>{{end}}
-  </section>
+  <header class="op-page-header">
+    <div>
+      <h1>Danh sách máy chủ FRPS</h1>
+      <p class="muted">Giám sát trạng thái hoạt động, chứng chỉ SSL và tài khoản truy cập theo từng site.</p>
+    </div>
+    {{if .IsAdmin}}
+    <a class="btn primary" href="/servers/new">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Thêm máy chủ</span>
+    </a>
+    {{end}}
+  </header>
 
   <section class="metric-grid">
-    <article class="metric-card teal"><span>TỔNG MÁY CHỦ</span><b>{{.Data.Total}}</b><small>Trong phạm vi tài khoản</small></article>
-    <article class="metric-card green"><span>ĐÃ TRIỂN KHAI</span><b>{{.Data.Ready}}</b><small>Trạng thái ready</small></article>
-    <article class="metric-card amber"><span>CẦN TRIỂN KHAI</span><b>{{.Data.Unprovisioned}}</b><small>Chưa sẵn sàng / cần kiểm</small></article>
-    <article class="metric-card coral"><span>CẢNH BÁO CERT</span><b>{{.Data.CertWarnings}}</b><small>Còn dưới 31 ngày</small></article>
+    <article class="metric-card accent-blue">
+      <span>TỔNG MÁY CHỦ</span>
+      <b class="tabular-nums">{{.Data.Total}}</b>
+      <small>Trong phạm vi tài khoản</small>
+    </article>
+    <article class="metric-card accent-green">
+      <span>ĐÃ TRIỂN KHAI</span>
+      <b class="tabular-nums">{{.Data.Ready}}</b>
+      <small id="kpi-online" class="tabular-nums">Đang kiểm tra trực tuyến…</small>
+    </article>
+    <article class="metric-card accent-amber">
+      <span>CẢNH BÁO SSL</span>
+      <b class="tabular-nums">{{.Data.CertWarnings}}</b>
+      <small>Domain chính &amp; phụ dưới 31 ngày</small>
+    </article>
+    <article class="metric-card accent-slate">
+      <span>CLIENT TRỰC TUYẾN</span>
+      <b id="kpi-clients" class="tabular-nums">—</b>
+      <small id="kpi-traffic" class="tabular-nums">Đang đọc lưu lượng…</small>
+    </article>
   </section>
 
-  <section class="panel server-panel">
-    <header class="section-head"><div><span class="eyebrow">HỆ THỐNG</span><h2>Danh sách FRPS server</h2></div><span class="section-count">{{.Data.Total}} site</span></header>
-    {{if .Data.Servers}}
-    <div class="server-list">
-      {{range .Data.Servers}}
-      <a class="server-row" href="/servers/{{.ID}}">
-        <span class="server-state {{if eq .Status "ready"}}online{{end}}"></span>
-        <span class="server-main"><b>{{.Name}}</b><small>{{if .Domain}}{{.Domain}}{{else}}{{.Host}}{{end}}</small></span>
-        <span class="server-meta server-meta-ctrl"><small>CONTROL</small><b>:{{.BindPort}}</b></span>
-        <span class="server-meta server-meta-nat"><small>NAT RANGE</small><b>{{.NatPortStart}}–{{.NatPortEnd}}</b></span>
-        <span class="server-badges"><span class="pill {{if eq .Status "ready"}}success{{else}}warning{{end}}">{{.Status}}</span>{{if .HasCert}}<span class="pill {{if lt .CertDays 8}}danger{{else if lt .CertDays 31}}warning{{else}}success{{end}}">cert {{.CertDays}}d</span>{{end}}</span>
-        <span class="row-arrow" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
-      </a>
-      {{end}}
+  <section class="panel">
+    <div class="toolbar">
+      <input id="servers-search" type="search" placeholder="Tìm theo tên, domain, địa chỉ IP…" autocomplete="off" aria-label="Tìm máy chủ">
+      <select id="servers-status-filter" aria-label="Lọc theo trạng thái">
+        <option value="">Tất cả trạng thái</option>
+        <option value="ready">Đã triển khai (Ready)</option>
+        <option value="draft">Chưa triển khai</option>
+        <option value="online">Trực tuyến (Online)</option>
+        <option value="offline">Mất kết nối (Offline)</option>
+      </select>
+      <select id="servers-cert-filter" aria-label="Lọc theo chứng chỉ SSL">
+        <option value="">Tất cả SSL</option>
+        <option value="expiring">Sắp hết hạn (&lt;31 ngày)</option>
+        <option value="valid">SSL còn hạn</option>
+        <option value="none">Chưa có SSL</option>
+      </select>
+      <select id="servers-page-size" aria-label="Số dòng mỗi trang">
+        <option value="20" selected>20 / trang</option>
+        <option value="50">50 / trang</option>
+      </select>
     </div>
-    {{else}}
-    <div class="empty-state"><b>Chưa có máy chủ nào</b><p>{{if .IsAdmin}}Tạo server đầu tiên để bắt đầu triển khai FRPS.{{else}}Admin chưa gán site nào cho tài khoản này.{{end}}</p></div>
-    {{end}}
+
+    <div class="table-scroll">
+      <table class="data-table" id="servers-table">
+        <thead>
+          <tr>
+            <th><button type="button" data-table-sort="servers" data-sort-key="name">Máy chủ</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="status">Trạng thái</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="domain">Domain / Host</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="port">Cổng &amp; NAT</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="cert">Chứng chỉ SSL</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="users">FP Users</button></th>
+            <th><button type="button" data-table-sort="servers" data-sort-key="deployed">Triển khai cuối</button></th>
+            <th>Client / Lưu lượng</th>
+          </tr>
+        </thead>
+        <tbody id="servers-body">
+          {{range .Data.Servers}}
+          {{$certState := "none"}}
+          {{$minCert := 99999}}
+          {{if .HasCert}}{{$minCert = .CertDays}}{{if lt .CertDays 31}}{{$certState = "expiring"}}{{else}}{{$certState = "valid"}}{{end}}{{end}}
+          {{if .HasCert2}}{{if lt .Cert2Days $minCert}}{{$minCert = .Cert2Days}}{{end}}{{if lt .Cert2Days 31}}{{$certState = "expiring"}}{{else if eq $certState "none"}}{{$certState = "valid"}}{{end}}{{end}}
+          <tr data-server-id="{{.ID}}"
+              data-name="{{.Name}}"
+              data-domain="{{.Domain}} {{.Domain2}}"
+              data-host="{{.Host}}"
+              data-status="{{.Status}}"
+              data-live="{{if eq .Status "ready"}}checking{{else}}unprovisioned{{end}}"
+              data-port="{{.BindPort}}"
+              data-cert-days="{{$minCert}}"
+              data-cert-state="{{$certState}}"
+              data-users="{{.FrpUserCount}}"
+              data-deployed="{{.LastDeployedAt}}">
+            <td data-label="Máy chủ">
+              <a class="row-link" href="/servers/{{.ID}}">
+                <strong>{{.Name}}</strong>
+                <small class="muted mono">{{.Project}}</small>
+              </a>
+            </td>
+            <td data-label="Trạng thái">
+              <span class="status-badge {{if eq .Status "ready"}}neutral{{else}}warning{{end}}" data-server-health="{{.ID}}">
+                <i class="dot" aria-hidden="true"></i>
+                <span>{{if eq .Status "ready"}}Đang kiểm tra…{{else}}{{statusLabel .Status}}{{end}}</span>
+              </span>
+            </td>
+            <td data-label="Domain / Host">
+              <div class="cell-stack">
+                <span class="mono">{{if .Domain}}{{.Domain}}{{else}}{{.Host}}{{end}}</span>
+                {{if .Domain2}}<small class="muted mono">+ {{.Domain2}}</small>{{else if .Domain}}<small class="muted mono">{{.Host}}</small>{{end}}
+              </div>
+            </td>
+            <td data-label="Cổng &amp; NAT">
+              <div class="cell-stack tabular-nums">
+                <span class="mono">:{{.BindPort}}</span>
+                <small class="muted mono">{{.NatPortStart}}–{{.NatPortEnd}}</small>
+              </div>
+            </td>
+            <td data-label="Chứng chỉ SSL">
+              <div class="cert-pills">
+                {{if .HasCert}}
+                  <span class="pill {{if lt .CertDays 8}}danger{{else if lt .CertDays 31}}warning{{else}}success{{end}} tabular-nums">{{.Domain}} · {{.CertDays}}d</span>
+                {{end}}
+                {{if .HasCert2}}
+                  <span class="pill {{if lt .Cert2Days 8}}danger{{else if lt .Cert2Days 31}}warning{{else}}success{{end}} tabular-nums">{{.Domain2}} · {{.Cert2Days}}d</span>
+                {{end}}
+                {{if and (not .HasCert) (not .HasCert2)}}
+                  <span class="muted">Chưa có</span>
+                {{end}}
+              </div>
+            </td>
+            <td data-label="FP Users" class="tabular-nums">
+              <span class="mono">{{.FrpUserCount}}</span>
+            </td>
+            <td data-label="Triển khai cuối" class="tabular-nums">
+              <span class="muted mono">{{formatTime .LastDeployedAt}}</span>
+            </td>
+            <td data-label="Client / Lưu lượng" data-server-metrics="{{.ID}}">
+              <span class="muted">{{if eq .Status "ready"}}Đang tải…{{else}}—{{end}}</span>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    <div id="servers-pager" class="table-pager"></div>
   </section>
 </div>
 {{end}}

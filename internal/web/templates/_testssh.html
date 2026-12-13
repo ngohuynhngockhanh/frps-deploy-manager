@@ -4,21 +4,21 @@
     <p class="error">✗ {{.Err}}</p>
   {{end}}
   {{if .Fingerprint}}
-    <div class="kv"><span>Host key</span><code>{{.Fingerprint}}</code>{{if .NewlyPinned}} <span class="badge">pinned</span>{{end}}</div>
+    <div class="kv"><span>Host key (SSH)</span><code>{{.Fingerprint}}</code>{{if .NewlyPinned}} <span class="badge">Mới lưu (TOFU)</span>{{end}}</div>
   {{end}}
   {{if .OK}}
-    <div class="kv"><span>Remote</span><code>{{.Facts.Uname}}</code></div>
-    <div class="kv"><span>nginx</span><code>{{if .Facts.HasNginx}}{{.Facts.NginxVer}}{{else}}not installed{{end}}</code></div>
-    <div class="kv"><span>certbot</span><code>{{if .Facts.HasCertbot}}{{.Facts.CertbotVer}}{{else}}not installed{{end}}</code></div>
-    <div class="kv"><span>systemd</span><code>{{if .Facts.HasSystemd}}yes{{else}}NO — required{{end}}</code></div>
+    <div class="kv"><span>Hệ điều hành</span><code>{{.Facts.Uname}}</code></div>
+    <div class="kv"><span>nginx</span><code>{{if .Facts.HasNginx}}{{.Facts.NginxVer}}{{else}}Chưa cài đặt{{end}}</code></div>
+    <div class="kv"><span>certbot</span><code>{{if .Facts.HasCertbot}}{{.Facts.CertbotVer}}{{else}}Chưa cài đặt{{end}}</code></div>
+    <div class="kv"><span>systemd</span><code>{{if .Facts.HasSystemd}}Có{{else}}KHÔNG — bắt buộc phải có{{end}}</code></div>
     {{if .Conflicts}}
       {{$real := false}}{{range .Conflicts}}{{if not .Own}}{{$real = true}}{{end}}{{end}}
-      {{if $real}}<p class="error">Port conflicts:</p>{{else}}<p class="muted">✓ Ports in use by this server's own frps (already deployed) — OK to re-deploy.</p>{{end}}
+      {{if $real}}<p class="error">Phát hiện xung đột cổng:</p>{{else}}<p class="muted">✓ Các cổng đang được dịch vụ FRPS của chính máy chủ này sử dụng — an toàn để triển khai lại.</p>{{end}}
       <ul>
-        {{range .Conflicts}}<li><code>{{.Port}}</code> ({{.Role}}) {{if .Own}}<span class="muted">— running (this server's frps)</span>{{else}}<span class="error">already in use by another process — {{.Detail}}</span>{{end}}</li>{{end}}
+        {{range .Conflicts}}<li><code>{{.Port}}</code> ({{.Role}}) {{if .Own}}<span class="muted">— đang chạy (FRPS của site này)</span>{{else}}<span class="error">đang bị tiến trình khác chiếm — {{.Detail}}</span>{{end}}</li>{{end}}
       </ul>
     {{else}}
-      <p class="muted">✓ Ports free; host ready for deploy.</p>
+      <p class="muted">✓ Tất cả cổng đều trống; VPS sẵn sàng để triển khai.</p>
     {{end}}
   {{end}}
 </div>

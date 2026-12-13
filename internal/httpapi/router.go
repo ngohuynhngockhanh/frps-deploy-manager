@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/auth"
@@ -14,18 +15,29 @@ import (
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/web"
 )
 
-// Deps are the collaborators the HTTP layer needs. It grows across milestones.
+// Deps are the collaborators the HTTP layer needs.
 type Deps struct {
-	Render   *web.Renderer
-	Store    *store.Store
-	Auth     *auth.Manager
-	Deployer *remote.Deployer
-	Sealer   *crypto.Sealer
+	Render            *web.Renderer
+	Store             *store.Store
+	Auth              *auth.Manager
+	Deployer          *remote.Deployer
+	Sealer            *crypto.Sealer
+	UpstreamTransport http.RoundTripper
+
+	healthCache *fleetHealthCache
+	deployJobs  *deployRegistry
 }
 
 // NewRouter builds the HTTP handler tree: public routes (login, static,
 // health) plus a session-protected subtree for everything else.
 func NewRouter(d Deps) http.Handler {
+	if d.healthCache == nil {
+		d.healthCache = newFleetHealthCache()
+	}
+	if d.deployJobs == nil {
+		d.deployJobs = newDeployRegistry()
+	}
+
 	mux := http.NewServeMux()
 
 	// Public.
@@ -37,6 +49,7 @@ func NewRouter(d Deps) http.Handler {
 	// Protected subtree (session + CSRF enforced by Middleware).
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /{$}", d.index)
+	protected.HandleFunc("GET /fleet/health", d.fleetHealth)
 	protected.HandleFunc("POST /logout", d.logout)
 	protected.HandleFunc("GET /change-password", d.changePasswordPage)
 	protected.HandleFunc("POST /change-password", d.changePasswordSubmit)
@@ -48,6 +61,7 @@ func NewRouter(d Deps) http.Handler {
 	protected.HandleFunc("POST /servers/{id}/delete", requireAdmin(d.serverDelete))
 	protected.HandleFunc("POST /servers/{id}/test-ssh", requireAdmin(d.testSSH))
 	protected.HandleFunc("POST /servers/{id}/deploy", requireAdmin(d.deploy))
+	protected.HandleFunc("GET /servers/{id}/deploy/stream", requireAdmin(d.deployStream))
 	protected.HandleFunc("POST /servers/{id}/certs/issue", requireAdmin(d.certIssue))
 	protected.HandleFunc("POST /servers/{id}/certs/refresh", requireAdmin(d.certRefresh))
 	protected.HandleFunc("POST /servers/{id}/dns/cloudflare", requireAdmin(d.certPointDNS))
@@ -72,7 +86,25 @@ func NewRouter(d Deps) http.Handler {
 	protected.HandleFunc("/api/", requireAdmin(d.dashProxy))
 	mux.Handle("/", d.Auth.Middleware(protected))
 
-	return logging(mux)
+	return logging(securityHeaders(mux))
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if auth.RequestIsHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		if strings.HasPrefix(r.URL.Path, "/dash/") || strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+		} else {
+			h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // requireAdmin rejects non-admin operators.
@@ -90,11 +122,14 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// serverCard is a dashboard row: a server plus its cert expiry summary.
+// serverCard is a dashboard row: a server plus its cert expiry & user count summary.
 type serverCard struct {
 	store.Server
-	HasCert  bool
-	CertDays int
+	HasCert      bool
+	CertDays     int
+	HasCert2     bool
+	Cert2Days    int
+	FrpUserCount int
 }
 
 type indexView struct {
@@ -117,15 +152,29 @@ func (d Deps) index(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	userCounts, _ := d.Store.CountFrpUsersByServer()
+
 	cards := make([]serverCard, 0, len(servers))
 	view := indexView{Total: len(servers)}
 	for _, s := range servers {
-		card := serverCard{Server: s}
+		card := serverCard{
+			Server:       s,
+			FrpUserCount: userCounts[s.ID],
+		}
 		if s.Domain != "" {
 			if c, err := d.Store.GetCert(s.ID, s.Domain); err == nil {
 				card.HasCert = true
 				card.CertDays = c.DaysRemaining()
 				if card.CertDays < 31 {
+					view.CertWarnings++
+				}
+			}
+		}
+		if s.Domain2 != "" {
+			if c2, err := d.Store.GetCert(s.ID, s.Domain2); err == nil {
+				card.HasCert2 = true
+				card.Cert2Days = c2.DaysRemaining()
+				if card.Cert2Days < 31 {
 					view.CertWarnings++
 				}
 			}

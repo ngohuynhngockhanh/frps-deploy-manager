@@ -48,8 +48,8 @@ func (d Deps) testSSH(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Ports held by this server's own (already-deployed) frps are not conflicts.
-	ownFrps := client.Out("systemctl is-active frps-"+s.Project) == "active"
+	// Ports held by this server's own (already-deployed) frps or fp-multiuser are not conflicts.
+	ownFrps := remote.IsOurStackActive(client, s.Project)
 
 	facts, err := client.Gather(remote.InterestingPorts(s))
 	if err != nil {

@@ -1,60 +1,245 @@
-{{define "title"}}{{.Data.Name}} · iNut FRPS{{end}}
+{{define "title"}}{{.Data.Server.Name}} · iNut FRPS{{end}}
 {{define "content"}}
-{{$s := .Data}}
+{{$s := .Data.Server}}
+{{$tab := .Data.ActiveTab}}
 <div class="page-canvas">
-  <section class="detail-hero">
-    <div class="hero-copy"><a class="back-link" href="/">← Máy chủ</a><span class="eyebrow">SITE OPERATIONS</span><h1>{{$s.Name}}</h1><p>{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}} · NAT {{$s.NatPortStart}}–{{$s.NatPortEnd}}</p></div>
-    <div class="hero-actions"><span class="pill large {{if eq $s.Status "ready"}}success{{else}}warning{{end}}">{{$s.Status}}</span>{{if $.IsAdmin}}<a class="btn light" href="/servers/{{$s.ID}}/edit">Cấu hình</a>{{end}}</div>
+  <header class="op-page-header detail-header">
+    <div>
+      <a class="back-link" href="/">← Danh sách máy chủ</a>
+      <div class="title-row">
+        <h1>{{$s.Name}}</h1>
+        <span class="status-badge {{if eq $s.Status "ready"}}success{{else}}warning{{end}}">
+          <i class="dot" aria-hidden="true"></i>
+          <span>{{statusLabel $s.Status}}</span>
+        </span>
+      </div>
+      <p class="muted mono tabular-nums">{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}}{{if $s.Domain2}} · {{$s.Domain2}}{{end}} · NAT {{$s.NatPortStart}}–{{$s.NatPortEnd}}</p>
+    </div>
+    {{if $.IsAdmin}}
+    <div class="header-actions">
+      <a class="btn" href="/servers/{{$s.ID}}/edit">Cấu hình</a>
+      {{if and (eq $s.Status "ready") $s.Domain}}
+      <a class="btn" href="/dash/{{$s.ID}}/" target="_blank" rel="noopener">Mở dashboard FRPS →</a>
+      {{end}}
+      <a class="btn primary" href="/servers/{{$s.ID}}?tab=deploy">Triển khai</a>
+    </div>
+    {{end}}
+  </header>
+
+  <nav class="tab-nav" aria-label="Phân khu máy chủ">
+    <a href="/servers/{{$s.ID}}?tab=users" class="tab-link {{if eq $tab "users"}}active{{end}}">Tài khoản FRP</a>
+    <a href="/servers/{{$s.ID}}?tab=overview" class="tab-link {{if eq $tab "overview"}}active{{end}}">Tổng quan &amp; Trạng thái</a>
+    <a href="/servers/{{$s.ID}}?tab=certs" class="tab-link {{if eq $tab "certs"}}active{{end}}">Chứng chỉ &amp; DNS</a>
+    {{if $.IsAdmin}}
+    <a href="/servers/{{$s.ID}}?tab=deploy" class="tab-link {{if eq $tab "deploy"}}active{{end}}">Triển khai &amp; Nhật ký</a>
+    {{end}}
+  </nav>
+
+  {{if eq $tab "users"}}
+  <section class="panel">
+    <header class="section-head section-head-stack">
+      <div>
+        <h2>Tài khoản FP Multiuser</h2>
+        <p class="muted">Quản lý người dùng kết nối qua <code>fp-multiuser</code>. Manager chỉ chỉnh sửa được tài khoản do mình tạo.</p>
+      </div>
+    </header>
+    <div id="frp-users" hx-get="/servers/{{$s.ID}}/frp-users" hx-trigger="load">
+      <div class="status-loading">Đang tải danh sách tài khoản FRP…</div>
+    </div>
   </section>
 
-  <div class="detail-layout">
-    <div class="detail-main">
-      <section class="panel">
-        <header class="section-head"><div><span class="eyebrow">TRỰC TIẾP</span><h2>Trạng thái vận hành</h2></div><span class="live-label"><i></i>Tự làm mới</span></header>
-        <div id="live-status" hx-get="/servers/{{$s.ID}}/status" hx-trigger="load, every 30s" hx-swap="innerHTML"><div class="status-loading">Đang đọc FRPS dashboard…</div></div>
-        {{if and $.IsAdmin $s.Domain}}<div class="panel-foot"><a class="text-action" href="/dash/?server={{$s.ID}}" target="_blank" rel="noopener">Mở dashboard FRPS đầy đủ →</a></div>{{end}}
-      </section>
-
-      <section class="panel">
-        <header class="section-head section-head-stack"><div><span class="eyebrow">TRUY CẬP SITE</span><h2>Tài khoản FP Multiuser</h2></div><span class="muted">Manager chỉ sửa user do mình tạo</span></header>
-        <div id="frp-users" hx-get="/servers/{{$s.ID}}/frp-users" hx-trigger="load"></div>
-      </section>
-
-      <section class="panel">
-        <header class="section-head"><div><span class="eyebrow">TLS</span><h2>Chứng chỉ HTTPS</h2></div></header>
-        <div id="cert-panel" hx-get="/servers/{{$s.ID}}/certs" hx-trigger="load"></div>
-      </section>
-    </div>
-
-    <aside class="detail-side">
-      <section class="panel facts-card">
-        <span class="eyebrow">CẤU HÌNH CÔNG KHAI</span><h2>Thông số site</h2>
-        <div class="fact"><span>Domain</span><code>{{if $s.Domain}}{{$s.Domain}}{{else}}—{{end}}</code></div>
-        {{if $s.Domain2}}<div class="fact"><span>Domain phụ</span><code>{{$s.Domain2}}</code></div>{{end}}
-        <div class="fact"><span>Control port</span><code>{{$s.BindPort}}</code></div>
-        <div class="fact"><span>Vhost HTTP</span><code>{{$s.VhostHTTPPort}}</code></div>
-        <div class="fact"><span>NAT TCP/UDP</span><code>{{$s.NatPortStart}}–{{$s.NatPortEnd}}</code></div>
-        <div class="fact"><span>Giới hạn/client</span><code>{{$s.MaxPortsPerClient}} port</code></div>
-        <div class="fact"><span>FRPS version</span><code>{{if $s.FrpsVersion}}{{$s.FrpsVersion}}{{else}}—{{end}}</code></div>
-      </section>
-
-      {{if $.IsAdmin}}
-      <section class="panel admin-card">
-        <span class="eyebrow">ADMIN ONLY</span><h2>Vận hành máy chủ</h2>
-        <div class="admin-fact"><span>SSH</span><code>{{$s.SSHUser}}@{{$s.Host}}:{{$s.SSHPort}}</code></div>
-        <div class="admin-fact"><span>Remote</span><code>{{$s.RemotePath}}</code></div>
-        <div class="admin-ops">
-          <button class="btn full" hx-post="/servers/{{$s.ID}}/test-ssh" hx-target="#ssh-result" hx-swap="innerHTML" hx-indicator="#ssh-spin">Kiểm tra SSH &amp; port</button>
-          <span id="ssh-spin" class="htmx-indicator muted">Đang kết nối…</span><div id="ssh-result"></div>
-          <button class="btn primary full" hx-post="/servers/{{$s.ID}}/deploy" hx-target="#deploy-result" hx-swap="innerHTML" hx-indicator="#deploy-spin" hx-disabled-elt="this">Deploy FRPS</button>
-          <span id="deploy-spin" class="htmx-indicator muted">Đang build và triển khai…</span><div id="deploy-result"></div>
-          <form method="post" action="/servers/{{$s.ID}}/delete" onsubmit="return confirm('Xóa server {{$s.Name}}?');">
-            <input type="hidden" name="_csrf" value="{{.CSRF}}"><button class="btn danger ghost-danger full" type="submit">Xóa máy chủ</button>
-          </form>
+  {{else if eq $tab "overview"}}
+  <div class="overview-grid">
+    <section class="panel">
+      <header class="section-head">
+        <div>
+          <h2>Trạng thái FRPS trực tiếp</h2>
+          <p class="muted">Tự động cập nhật mỗi 30 giây khi tab đang hiển thị.</p>
         </div>
-      </section>
+        {{if eq $s.Status "ready"}}
+        <span class="live-label"><i></i>Đang giám sát</span>
+        {{end}}
+      </header>
+      {{if eq $s.Status "ready"}}
+      <div id="live-status"
+           hx-get="/servers/{{$s.ID}}/status"
+           hx-trigger="load, every 30s [document.visibilityState === 'visible'], serverUpdated from:body"
+           hx-swap="innerHTML">
+        <div class="status-loading">Đang đọc dữ liệu từ FRPS dashboard…</div>
+      </div>
+      {{if and $.IsAdmin $s.Domain}}
+      <div class="panel-foot">
+        <a class="text-action" href="/dash/{{$s.ID}}/" target="_blank" rel="noopener">Mở dashboard FRPS gốc →</a>
+      </div>
       {{end}}
-    </aside>
+      {{else}}
+      <div class="status-offline">
+        <span class="status-badge warning"><i class="dot" aria-hidden="true"></i><span>Chưa triển khai</span></span>
+        <div>
+          <b>Máy chủ chưa sẵn sàng</b>
+          <p>Vui lòng chuyển sang tab <a class="text-action" href="/servers/{{$s.ID}}?tab=deploy">Triển khai &amp; Nhật ký</a> để cài đặt FRPS trước khi xem telemetry trực tiếp.</p>
+        </div>
+      </div>
+      {{end}}
+    </section>
+
+    <section class="panel facts-card">
+      <h2>Thông số kỹ thuật site</h2>
+      <div class="fact"><span>Domain chính</span><code>{{if $s.Domain}}{{$s.Domain}}{{else}}—{{end}}</code></div>
+      {{if $s.Domain2}}<div class="fact"><span>Domain phụ</span><code>{{$s.Domain2}}</code></div>{{end}}
+      <div class="fact"><span>Cổng điều khiển (bindPort)</span><code class="tabular-nums">{{$s.BindPort}}</code></div>
+      <div class="fact"><span>Cổng vhost HTTP</span><code class="tabular-nums">{{$s.VhostHTTPPort}}</code></div>
+      <div class="fact"><span>Dải cổng NAT TCP/UDP</span><code class="tabular-nums">{{$s.NatPortStart}}–{{$s.NatPortEnd}}</code></div>
+      <div class="fact"><span>Giới hạn NAT / client</span><code class="tabular-nums">{{$s.MaxPortsPerClient}} cổng</code></div>
+      <div class="fact"><span>Phiên bản FRPS</span><code class="tabular-nums">{{if $s.FrpsVersion}}{{$s.FrpsVersion}}{{else}}—{{end}}</code></div>
+      <div class="fact"><span>Triển khai lần cuối</span><code class="tabular-nums">{{formatTime $s.LastDeployedAt}}</code></div>
+      {{if $.IsAdmin}}
+      <div class="fact"><span>SSH Endpoint</span><code class="tabular-nums">{{$s.SSHUser}}@{{$s.Host}}:{{$s.SSHPort}}</code></div>
+      <div class="fact"><span>Thư mục cài đặt</span><code>{{$s.RemotePath}}</code></div>
+      <div class="fact"><span>Dashboard user</span><code>{{$s.DashUser}}</code></div>
+      <div class="fact">
+        <span>Dashboard password</span>
+        <div class="tok-row">
+          {{if $s.DashPassword}}
+          <code id="overview-dash-pw" data-masked-value="{{$s.DashPassword}}">••••••••••••</code>
+          <button class="copy-btn" type="button" data-reveal-toggle="overview-dash-pw" aria-pressed="false">Hiện</button>
+          <button class="copy-btn" type="button" data-copy-target="#overview-dash-pw">Chép</button>
+          {{else}}
+          <span class="muted">Tự sinh khi triển khai</span>
+          {{end}}
+        </div>
+      </div>
+      {{end}}
+    </section>
   </div>
+
+  {{else if eq $tab "certs"}}
+  <section class="panel">
+    <header class="section-head">
+      <div>
+        <h2>Chứng chỉ SSL &amp; DNS Cloudflare</h2>
+        <p class="muted">Quản lý chứng chỉ TLS cho dashboard và wildcard subdomain tunnel.</p>
+      </div>
+    </header>
+    <div id="cert-panel" hx-get="/servers/{{$s.ID}}/certs" hx-trigger="load">
+      <div class="status-loading">Đang tải thông tin chứng chỉ…</div>
+    </div>
+  </section>
+
+  {{else if and (eq $tab "deploy") $.IsAdmin}}
+  <div class="deploy-layout">
+    <section class="panel">
+      <header class="section-head">
+        <div>
+          <h2>Kiểm tra trước triển khai (SSH &amp; Cổng)</h2>
+          <p class="muted">Xác minh kết nối SSH, host key TOFU, nginx/certbot/systemd và xung đột cổng trên VPS <code>{{$s.Host}}</code>.</p>
+        </div>
+        <button class="btn"
+                hx-post="/servers/{{$s.ID}}/test-ssh"
+                hx-target="#ssh-result"
+                hx-swap="innerHTML"
+                hx-indicator="#ssh-spin">
+          Kiểm tra SSH &amp; cổng
+        </button>
+      </header>
+      <span id="ssh-spin" class="htmx-indicator muted">Đang kết nối tới VPS…</span>
+      <div id="ssh-result"></div>
+    </section>
+
+    <section class="panel">
+      <header class="section-head">
+        <div>
+          <h2>Triển khai FRPS &amp; fp-multiuser</h2>
+          <p class="muted">Biên dịch và đồng bộ cấu hình tới <code>{{$s.RemotePath}}</code> qua tiến trình nền SSE.</p>
+        </div>
+        <button class="btn primary"
+                hx-post="/servers/{{$s.ID}}/deploy"
+                hx-target="#deploy-result"
+                hx-swap="innerHTML"
+                hx-indicator="#deploy-spin"
+                hx-disabled-elt="this"
+                {{if eq $s.Status "ready"}}
+                data-confirm-title="Triển khai lại FRPS"
+                data-confirm-message="Máy chủ {{$s.Name}} đang hoạt động. Triển khai lại sẽ khởi động lại dịch vụ frps và fp-multiuser (kết nối đang chạy có thể bị ngắt tạm thời). Tiếp tục?"
+                data-confirm-ok="Triển khai ngay"
+                {{end}}>
+          Deploy FRPS
+        </button>
+      </header>
+      <span id="deploy-spin" class="htmx-indicator muted">Đang khởi tạo tiến trình triển khai…</span>
+      <div id="deploy-result">
+        {{if .Data.ActiveJobID}}
+        <div class="deploy-stream"
+             data-deploy-stream
+             hx-ext="sse"
+             sse-connect="/servers/{{$s.ID}}/deploy/stream?job={{.Data.ActiveJobID}}"
+             sse-close="done">
+          <div class="deploy-stream-body" sse-swap="step" hx-swap="innerHTML">
+            <div class="status-loading">Đang kết nối lại tiến trình triển khai đang chạy…</div>
+          </div>
+        </div>
+        {{end}}
+      </div>
+    </section>
+
+    <section class="panel">
+      <header class="section-head">
+        <div>
+          <h2>Nhật ký triển khai</h2>
+          <p class="muted">30 bước triển khai / cấp chứng chỉ gần nhất được lưu trong CSDL.</p>
+        </div>
+        <span class="section-count tabular-nums">{{len .Data.DeployEvents}} bản ghi</span>
+      </header>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Người thực hiện</th>
+              <th>Giai đoạn</th>
+              <th>Kết quả</th>
+              <th>Chi tiết</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Data.DeployEvents}}
+            <tr>
+              <td class="mono tabular-nums" data-label="Thời gian">{{formatTime .CreatedAt}}</td>
+              <td data-label="Người thực hiện">{{if .Actor}}{{.Actor}}{{else}}hệ thống{{end}}</td>
+              <td data-label="Giai đoạn"><code>{{.Phase}}</code></td>
+              <td data-label="Kết quả">
+                <span class="status-badge {{if .OK}}success{{else}}critical{{end}}">
+                  <i class="dot" aria-hidden="true"></i>
+                  <span>{{if .OK}}Thành công{{else}}Thất bại{{end}}</span>
+                </span>
+              </td>
+              <td class="detail-cell" data-label="Chi tiết">{{if .Detail}}{{.Detail}}{{else}}—{{end}}</td>
+            </tr>
+            {{else}}
+            <tr class="empty-row"><td colspan="5" class="muted table-empty">Chưa có nhật ký triển khai nào.</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel danger-zone">
+      <header class="section-head">
+        <div>
+          <h2>Vùng nguy hiểm</h2>
+          <p class="muted">Xóa máy chủ khỏi bảng điều khiển này (không tự xóa dịch vụ đang chạy trên VPS). Hành động này không thể hoàn tác.</p>
+        </div>
+      </header>
+      <form method="post" action="/servers/{{$s.ID}}/delete" class="danger-delete-form">
+        <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+        <label class="danger-confirm-field">
+          <span>Nhập chính xác tên máy chủ <code>{{$s.Name}}</code> để xác nhận xóa:</span>
+          <input type="text" name="confirm_name" placeholder="{{$s.Name}}" autocomplete="off" data-typed-confirm="{{$s.Name}}" required>
+        </label>
+        <button class="btn danger" type="submit" data-typed-submit disabled>Xóa máy chủ</button>
+      </form>
+    </section>
+  </div>
+  {{end}}
 </div>
 {{end}}

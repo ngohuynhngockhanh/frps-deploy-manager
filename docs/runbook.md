@@ -5,7 +5,7 @@
 ```bash
 make bootstrap-go     # one-time: Go toolchain into ~/go-sdk
 make build            # -> bin/frps-deploy-manager
-make run              # http://127.0.0.1:2050  (admin / NhapHang123@)
+make run              # http://127.0.0.1:2050 (set FDM_ADMIN_INITIAL_PASSWORD or read generated initial password from stderr on first boot)
 make ui               # rebuild embedded Tailwind CSS after editing input.css
 make test             # unit tests (build tests need ~/ksp-frp + toolchain)
 ```

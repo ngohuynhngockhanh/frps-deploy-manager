@@ -103,14 +103,18 @@ func run(cfg config.Config) error {
 		Addr:              cfg.BindAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	// Graceful shutdown on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Background certificate-expiry refresh (every 12h, after a short delay).
+	// Background certificate-expiry refresh (every 12h, after a short delay) and
+	// periodic session / deploy-event / rate-limit cleanup (every 30m).
 	go certRefreshLoop(ctx, deployer)
+	go cleanupLoop(ctx, st, authMgr)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -169,11 +173,41 @@ func certRefreshLoop(ctx context.Context, deployer *remote.Deployer) {
 	ticker := time.NewTicker(12 * time.Hour)
 	defer ticker.Stop()
 	for {
-		for _, err := range deployer.RefreshAllCerts() {
+		for _, err := range deployer.RefreshAllCertsContext(ctx) {
 			log.Printf("cert refresh: %v", err)
 		}
 		select {
 		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// cleanupLoop periodically purges expired sessions, old deploy audit events,
+// and stale auth rate-limit buckets.
+func cleanupLoop(ctx context.Context, st *store.Store, authMgr *auth.Manager) {
+	run := func() {
+		now := time.Now()
+		if st != nil {
+			if err := st.DeleteExpiredSessions(now.Unix()); err != nil {
+				log.Printf("session cleanup: %v", err)
+			}
+			if err := st.PruneDeployEvents(200); err != nil {
+				log.Printf("deploy events prune: %v", err)
+			}
+		}
+		if authMgr != nil {
+			authMgr.SweepExpired(now)
+		}
+	}
+	run()
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			run()
 		case <-ctx.Done():
 			return
 		}

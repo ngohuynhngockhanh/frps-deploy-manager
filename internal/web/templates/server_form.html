@@ -1,74 +1,183 @@
 {{define "title"}}{{if .Data.IsNew}}Thêm máy chủ{{else}}Cấu hình {{.Data.Server.Name}}{{end}} · iNut FRPS{{end}}
 {{define "content"}}
 {{$s := .Data.Server}}
+{{$fe := .Data.FieldErrs}}
 <div class="page-canvas">
-  <section class="page-head">
-    <div class="hero-copy">
-      <a class="back-link" href="{{if .Data.IsNew}}/{{else}}/servers/{{$s.ID}}{{end}}">← {{if .Data.IsNew}}Máy chủ{{else}}{{$s.Name}}{{end}}</a>
-      <span class="eyebrow">SERVER CONFIGURATION</span>
+  <header class="op-page-header">
+    <div>
+      <a class="back-link" href="{{if .Data.IsNew}}/{{else}}/servers/{{$s.ID}}{{end}}">← {{if .Data.IsNew}}Danh sách máy chủ{{else}}{{$s.Name}}{{end}}</a>
       <h1>{{if .Data.IsNew}}Thêm máy chủ FRPS{{else}}Cấu hình {{$s.Name}}{{end}}</h1>
     </div>
-    <div class="hero-actions">
-      <a class="btn light" href="{{if .Data.IsNew}}/{{else}}/servers/{{$s.ID}}{{end}}">Hủy</a>
+    <div class="header-actions">
+      <a class="btn ghost" href="{{if .Data.IsNew}}/{{else}}/servers/{{$s.ID}}{{end}}">Hủy</a>
     </div>
-  </section>
+  </header>
+
   {{if .Data.Err}}<div class="notice error">{{.Data.Err}}</div>{{end}}
 
   <form method="post" action="{{if .Data.IsNew}}/servers{{else}}/servers/{{$s.ID}}{{end}}" class="form">
     <input type="hidden" name="_csrf" value="{{.CSRF}}">
 
     <fieldset>
-      <legend>Connection</legend>
+      <legend>Kết nối SSH</legend>
       <div class="grid2">
-        <label><span>Name</span><input name="name" value="{{$s.Name}}" required></label>
-        <label><span>Host</span><input name="host" value="{{$s.Host}}" placeholder="77.88.206.18" required></label>
-        <label><span>SSH user</span><input name="ssh_user" value="{{$s.SSHUser}}"></label>
-        <label><span>SSH port</span><input name="ssh_port" type="number" value="{{$s.SSHPort}}"></label>
-        <label><span>Auth kind</span>
-          <select name="auth_kind">
-            <option value="agent" {{if eq $s.AuthKind "agent"}}selected{{end}}>ssh-agent</option>
-            <option value="key_path" {{if eq $s.AuthKind "key_path"}}selected{{end}}>key file path</option>
-          </select>
+        <label>
+          <span>Tên máy chủ</span>
+          <input name="name" value="{{$s.Name}}" placeholder="vps-ha-noi-01" required>
+          {{with fieldErr $fe "name"}}<small class="field-err">{{.}}</small>{{end}}
         </label>
-        <label><span>Key path</span><input name="key_ref" value="{{$s.KeyRef}}" placeholder="~/.ssh/id_ed25519 (if key_path)"></label>
+        <label>
+          <span>Địa chỉ Host / IP</span>
+          <input name="host" value="{{$s.Host}}" placeholder="77.88.206.18" required>
+          {{with fieldErr $fe "host"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>SSH user</span>
+          <input name="ssh_user" value="{{$s.SSHUser}}">
+          {{with fieldErr $fe "ssh_user"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng SSH</span>
+          <input name="ssh_port" type="number" min="1" max="65535" value="{{$s.SSHPort}}">
+          {{with fieldErr $fe "ssh_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Phương thức xác thực SSH</span>
+          <select name="auth_kind" data-auth-kind-select>
+            <option value="agent" {{if eq $s.AuthKind "agent"}}selected{{end}}>SSH Agent (mặc định)</option>
+            <option value="key_path" {{if eq $s.AuthKind "key_path"}}selected{{end}}>Đường dẫn file key</option>
+          </select>
+          {{with fieldErr $fe "auth_kind"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label data-key-ref-wrap>
+          <span>Đường dẫn SSH private key</span>
+          <input name="key_ref" value="{{$s.KeyRef}}" placeholder="~/.ssh/id_ed25519">
+          {{with fieldErr $fe "key_ref"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
       </div>
     </fieldset>
 
     <fieldset>
-      <legend>Deployment</legend>
+      <legend>Triển khai &amp; Tên miền</legend>
       <div class="grid2">
-        <label><span>Project</span><input name="project" value="{{$s.Project}}"></label>
-        <label><span>Remote base</span><input name="remote_base" value="{{$s.RemoteBase}}"></label>
-        <label><span>Domain</span><input name="domain" value="{{$s.Domain}}" placeholder="io.vnmap3d.com"></label>
-        <label><span>Cert email</span><input name="cert_email" value="{{$s.CertEmail}}" placeholder="you@example.com"></label>
-        <label><span>Cloudflare API token (zone của domain này)</span><input name="cf_token" type="password" placeholder="{{if $s.CFToken}}đã có — để trống nếu giữ nguyên{{else}}trống = dùng token global{{end}}"></label>
-        <label><span>Domain phụ (cùng instance)</span><input name="domain2" value="{{$s.Domain2}}" placeholder="baotoantech.io.vn (tùy chọn)"></label>
-        <label><span>Cloudflare token (domain phụ)</span><input name="cf_token2" type="password" placeholder="{{if $s.CFToken2}}đã có — để trống nếu giữ nguyên{{else}}token zone của domain phụ{{end}}"></label>
+        <label>
+          <span>Tên dự án (systemd unit)</span>
+          <input name="project" value="{{$s.Project}}">
+          {{with fieldErr $fe "project"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Thư mục gốc trên VPS</span>
+          <input name="remote_base" value="{{$s.RemoteBase}}">
+          {{with fieldErr $fe "remote_base"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Domain chính</span>
+          <input name="domain" value="{{$s.Domain}}" placeholder="a.inut.io.vn">
+          {{with fieldErr $fe "domain"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Email cấp chứng chỉ SSL</span>
+          <input name="cert_email" value="{{$s.CertEmail}}" placeholder="ops@example.com">
+          {{with fieldErr $fe "cert_email"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <div>
+          <label>
+            <span>Cloudflare API Token (zone domain chính)</span>
+            <input name="cf_token" type="password" placeholder="{{if $s.CFToken}}Đã lưu — để trống nếu giữ nguyên{{else}}Để trống nếu dùng token hệ thống{{end}}">
+            {{with fieldErr $fe "cf_token"}}<small class="field-err">{{.}}</small>{{end}}
+          </label>
+          {{if $s.CFToken}}
+          <label class="chk chk-inline"><input type="checkbox" name="clear_cf_token" value="1"><span>Xóa Cloudflare token đã lưu</span></label>
+          {{end}}
+        </div>
+        <label>
+          <span>Domain phụ (cùng instance, tùy chọn)</span>
+          <input name="domain2" value="{{$s.Domain2}}" placeholder="baotoantech.io.vn">
+          {{with fieldErr $fe "domain2"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <div>
+          <label>
+            <span>Cloudflare API Token (zone domain phụ)</span>
+            <input name="cf_token2" type="password" placeholder="{{if $s.CFToken2}}Đã lưu — để trống nếu giữ nguyên{{else}}Token cho zone của domain phụ{{end}}">
+            {{with fieldErr $fe "cf_token2"}}<small class="field-err">{{.}}</small>{{end}}
+          </label>
+          {{if $s.CFToken2}}
+          <label class="chk chk-inline"><input type="checkbox" name="clear_cf_token2" value="1"><span>Xóa Cloudflare token phụ đã lưu</span></label>
+          {{end}}
+        </div>
       </div>
     </fieldset>
 
     <fieldset>
-      <legend>Ports &amp; dashboard</legend>
+      <legend>Cổng dịch vụ &amp; Dashboard</legend>
       <div class="grid2">
-        <label><span>bindPort (control)</span><input name="bind_port" type="number" value="{{$s.BindPort}}"></label>
-        <label><span>dashboard</span><input name="dashboard_port" type="number" value="{{$s.DashboardPort}}"></label>
-        <label><span>vhostHTTP</span><input name="vhost_http_port" type="number" value="{{$s.VhostHTTPPort}}"></label>
-        <label><span>fp-multiuser</span><input name="fpmu_port" type="number" value="{{$s.FpmuPort}}"></label>
-        <label><span>NAT port bắt đầu</span><input name="nat_port_start" type="number" min="1024" max="65535" value="{{$s.NatPortStart}}"></label>
-        <label><span>NAT port kết thúc</span><input name="nat_port_end" type="number" min="1024" max="65535" value="{{$s.NatPortEnd}}"></label>
-        <label><span>Giới hạn port mỗi client</span><input name="max_ports_per_client" type="number" min="1" max="1000" value="{{$s.MaxPortsPerClient}}"></label>
-        <label><span>dashboard user</span><input name="dash_user" value="{{$s.DashUser}}"></label>
-        <label><span>dashboard password</span><input name="dash_password" type="password" placeholder="{{if .Data.IsNew}}auto-generate if blank{{else}}unchanged if blank{{end}}"></label>
+        <label>
+          <span>Cổng điều khiển (bindPort)</span>
+          <input name="bind_port" type="number" min="1" max="65535" value="{{$s.BindPort}}">
+          {{with fieldErr $fe "bind_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng Dashboard nội bộ</span>
+          <input name="dashboard_port" type="number" min="1" max="65535" value="{{$s.DashboardPort}}">
+          {{with fieldErr $fe "dashboard_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng vhostHTTP</span>
+          <input name="vhost_http_port" type="number" min="1" max="65535" value="{{$s.VhostHTTPPort}}">
+          {{with fieldErr $fe "vhost_http_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng plugin fp-multiuser</span>
+          <input name="fpmu_port" type="number" min="1" max="65535" value="{{$s.FpmuPort}}">
+          {{with fieldErr $fe "fpmu_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng NAT bắt đầu</span>
+          <input name="nat_port_start" type="number" min="1024" max="65535" value="{{$s.NatPortStart}}">
+          {{with fieldErr $fe "nat_port_start"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng NAT kết thúc</span>
+          <input name="nat_port_end" type="number" min="1024" max="65535" value="{{$s.NatPortEnd}}">
+          {{with fieldErr $fe "nat_port_end"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Giới hạn cổng NAT mỗi client</span>
+          <input name="max_ports_per_client" type="number" min="1" max="1000" value="{{$s.MaxPortsPerClient}}">
+          {{with fieldErr $fe "max_ports_per_client"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Tài khoản Dashboard FRPS</span>
+          <input name="dash_user" value="{{$s.DashUser}}">
+          {{with fieldErr $fe "dash_user"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Mật khẩu Dashboard FRPS</span>
+          <input name="dash_password" type="password" placeholder="{{if .Data.IsNew}}Tự sinh ngẫu nhiên nếu để trống{{else}}Giữ nguyên nếu để trống{{end}}">
+          {{with fieldErr $fe "dash_password"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
       </div>
     </fieldset>
 
     <fieldset>
-      <legend>Extra (tùy chọn — 0/tắt = bỏ qua)</legend>
+      <legend>Tùy chọn nâng cao (0 = tắt)</legend>
       <div class="grid2">
-        <label><span>bind_udp_port</span><input name="bind_udp_port" type="number" value="{{$s.BindUDPPort}}"></label>
-        <label><span>vhost_https_port</span><input name="vhost_https_port" type="number" value="{{$s.VhostHTTPSPort}}"></label>
-        <label><span>tcpmux_httpconnect_port</span><input name="tcpmux_httpconnect_port" type="number" value="{{$s.TCPMuxHTTPConnectPort}}"></label>
-        <label class="chk"><input name="tcp_mux" type="checkbox" value="1" {{if $s.TCPMux}}checked{{end}}><span>Bật tcp_mux</span></label>
+        <label>
+          <span>Cổng bind_udp_port</span>
+          <input name="bind_udp_port" type="number" min="0" max="65535" value="{{$s.BindUDPPort}}">
+          {{with fieldErr $fe "bind_udp_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng vhost_https_port</span>
+          <input name="vhost_https_port" type="number" min="0" max="65535" value="{{$s.VhostHTTPSPort}}">
+          {{with fieldErr $fe "vhost_https_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label>
+          <span>Cổng tcpmux_httpconnect_port</span>
+          <input name="tcpmux_httpconnect_port" type="number" min="0" max="65535" value="{{$s.TCPMuxHTTPConnectPort}}">
+          {{with fieldErr $fe "tcpmux_httpconnect_port"}}<small class="field-err">{{.}}</small>{{end}}
+        </label>
+        <label class="chk"><input name="tcp_mux" type="checkbox" value="1" {{if $s.TCPMux}}checked{{end}}><span>Bật tính năng tcp_mux</span></label>
       </div>
     </fieldset>
 

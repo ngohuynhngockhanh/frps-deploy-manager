@@ -1,19 +1,47 @@
 {{define "_deploy.html"}}
+{{if .BusyMsg}}<div class="notice warning">{{.BusyMsg}}</div>{{end}}
+{{if .Streaming}}
+<div class="deploy-stream"
+     data-deploy-stream
+     hx-ext="sse"
+     sse-connect="/servers/{{.Server.ID}}/deploy/stream?job={{.JobID}}"
+     sse-close="done">
+  <div class="deploy-stream-body" sse-swap="step" hx-swap="innerHTML">
+    <div class="deploy-log">
+      <div class="status-loading">Đang kết nối luồng nhật ký triển khai…</div>
+    </div>
+  </div>
+</div>
+{{else}}
 <div class="deploy-log {{if .Err}}bad{{end}}">
-  <ol>
+  <ol class="deploy-steps">
     {{range .Steps}}
     <li class="{{if .OK}}ok{{else}}fail{{end}}">
       <span class="phase">{{if .OK}}✓{{else}}✗{{end}} {{.Phase}}</span>
       {{if .Detail}}<span class="muted">{{.Detail}}</span>{{end}}
     </li>
+    {{else}}
+    <li class="muted">Đang chuẩn bị các bước triển khai…</li>
     {{end}}
   </ol>
   {{if .Err}}
-    <p class="error">Deploy failed: {{.Err}}</p>
+    <p class="notice error">Triển khai thất bại: {{.Err}}</p>
+  {{else if .Done}}
+    <div class="notice success">
+      <p>✓ Triển khai hoàn tất — trạng thái <span class="badge">{{statusLabel .Server.Status}}</span>, phiên bản FRPS <code>{{.Server.FrpsVersion}}</code>.</p>
+      <div class="deploy-creds">
+        <span>Dashboard user: <code>{{.Server.DashUser}}</code></span>
+        <span class="tok-row">
+          <span>Mật khẩu:</span>
+          <code id="deploy-dash-pw" data-masked-value="{{.Server.DashPassword}}">••••••••••••</code>
+          <button class="copy-btn" type="button" data-reveal-toggle="deploy-dash-pw" aria-pressed="false">Hiện</button>
+          <button class="copy-btn" type="button" data-copy-target="#deploy-dash-pw">Chép</button>
+        </span>
+      </div>
+    </div>
   {{else}}
-    <p class="muted">✓ Deploy complete — status <span class="badge">{{.Server.Status}}</span>,
-      frps {{.Server.FrpsVersion}}. Dashboard user <code>{{.Server.DashUser}}</code>,
-      password <code>{{.Server.DashPassword}}</code> (proxied at https://{{.Server.Domain}} after certs).</p>
+    <p class="muted">Đang thực thi trên VPS…</p>
   {{end}}
 </div>
+{{end}}
 {{end}}

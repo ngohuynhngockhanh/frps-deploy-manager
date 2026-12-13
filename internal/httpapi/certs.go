@@ -80,14 +80,14 @@ func (d Deps) certRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	domain, _, valid := d.resolveDomainToken(s, r.PostFormValue("domain"))
 	if !valid {
-		d.renderCert(w, r, s, "unknown domain", "")
+		d.renderCert(w, r, s, "Domain không hợp lệ hoặc không thuộc máy chủ này.", "")
 		return
 	}
 	if _, err := d.Deployer.RefreshCertDomain(s, domain); err != nil {
 		d.renderCert(w, r, s, err.Error(), "")
 		return
 	}
-	d.renderCert(w, r, s, "", "")
+	d.renderCert(w, r, s, "", "Đã làm mới thông tin hạn chứng chỉ cho "+domain+".")
 }
 
 // certPointDNS upserts Cloudflare A records for <domain> and *.<domain>.
@@ -98,7 +98,7 @@ func (d Deps) certPointDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	domain, token, valid := d.resolveDomainToken(s, r.PostFormValue("domain"))
 	if !valid {
-		d.renderCert(w, r, s, "unknown domain", "")
+		d.renderCert(w, r, s, "Domain không hợp lệ hoặc không thuộc máy chủ này.", "")
 		return
 	}
 	ip, err := d.Deployer.PointDNSFor(s, domain, token)
@@ -106,7 +106,7 @@ func (d Deps) certPointDNS(w http.ResponseWriter, r *http.Request) {
 		d.renderCert(w, r, s, err.Error(), "")
 		return
 	}
-	d.renderCert(w, r, s, "", fmt.Sprintf("DNS pointed: %s and *.%s → %s (Cloudflare, DNS-only).", domain, domain, ip))
+	d.renderCert(w, r, s, "", fmt.Sprintf("Đã trỏ DNS: %s và *.%s → %s (Cloudflare, DNS-only).", domain, domain, ip))
 }
 
 // certIssueCloudflare issues a wildcard cert via DNS-01 (certbot dns-cloudflare)
@@ -118,14 +118,14 @@ func (d Deps) certIssueCloudflare(w http.ResponseWriter, r *http.Request) {
 	}
 	domain, token, valid := d.resolveDomainToken(s, r.PostFormValue("domain"))
 	if !valid {
-		d.renderCert(w, r, s, "unknown domain", "")
+		d.renderCert(w, r, s, "Domain không hợp lệ hoặc không thuộc máy chủ này.", "")
 		return
 	}
 	if _, err := d.Deployer.IssueCertCloudflareFor(s, domain, token, auth.CurrentUser(r), nil); err != nil {
 		d.renderCert(w, r, s, err.Error(), "")
 		return
 	}
-	d.renderCert(w, r, s, "", "Wildcard cert issued for *."+domain+" (auto-renews via certbot).")
+	d.renderCert(w, r, s, "", "Đã cấp chứng chỉ wildcard cho *."+domain+" (tự động gia hạn qua certbot).")
 }
 
 func (d Deps) renderCert(w http.ResponseWriter, r *http.Request, s store.Server, errMsg, okMsg string) {

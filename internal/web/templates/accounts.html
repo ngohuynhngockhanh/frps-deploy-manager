@@ -2,27 +2,72 @@
 {{define "content"}}
 {{$csrf := .CSRF}}{{$servers := .Data.Servers}}
 <div class="page-canvas">
-  <section class="page-hero compact"><div class="hero-copy"><span class="eyebrow">ACCESS CONTROL</span><h1>Tài khoản quản lý site</h1><p>Admin mẹ cấp quyền theo từng FRPS server. Tài khoản con không thể nâng quyền quản trị.</p></div></section>
-  {{if .Data.Err}}<div class="notice error">{{.Data.Err}}</div>{{end}}{{if .Data.Msg}}<div class="notice success">✓ {{.Data.Msg}}</div>{{end}}
+  <header class="op-page-header">
+    <div>
+      <h1>Tài khoản quản lý site</h1>
+      <p class="muted">Admin cấp quyền truy cập theo từng máy chủ FRPS. Tài khoản manager không thể tự nâng quyền.</p>
+    </div>
+  </header>
+
+  {{if .Data.Err}}<div class="notice error">{{.Data.Err}}</div>{{end}}
+  {{if .Data.Msg}}<div class="notice success">✓ {{.Data.Msg}}</div>{{end}}
 
   <div class="accounts-layout">
     <section class="panel">
-      <header class="section-head"><div><span class="eyebrow">DANH SÁCH</span><h2>Phân quyền hiện tại</h2></div><span class="section-count">{{len .Data.Accounts}} tài khoản</span></header>
+      <header class="section-head">
+        <div><h2>Phân quyền hiện tại</h2></div>
+        <span class="section-count tabular-nums">{{len .Data.Accounts}} tài khoản</span>
+      </header>
       <div class="account-list">
         {{range $a := .Data.Accounts}}
         <article class="account-card">
-          <div class="account-head"><span class="account-avatar">{{if eq $a.Role "admin"}}A{{else}}M{{end}}</span><div class="account-meta"><b>{{$a.Username}}</b><small>{{if eq $a.Role "admin"}}Admin mẹ · toàn quyền{{else}}Manager · giới hạn theo site{{end}}</small></div><span class="pill {{if eq $a.Role "admin"}}admin{{else}}neutral{{end}}">{{$a.Role}}</span></div>
+          <div class="account-head">
+            <span class="account-avatar">{{if eq $a.Role "admin"}}A{{else}}M{{end}}</span>
+            <div class="account-meta">
+              <b>{{$a.Username}}</b>
+              <small>{{if eq $a.Role "admin"}}Quản trị gốc · toàn quyền hệ thống{{else}}Quản lý site · giới hạn theo máy chủ được gán{{end}}</small>
+            </div>
+            <span class="pill {{if eq $a.Role "admin"}}admin{{else}}neutral{{end}}">{{$a.Role}}</span>
+          </div>
           {{if eq $a.Role "admin"}}
-          <div class="root-note">Tài khoản gốc duy nhất của hệ thống. Không thể xóa hoặc hạ quyền.</div>
+          <div class="root-note">Tài khoản quản trị gốc duy nhất của hệ thống. Không thể xóa hoặc hạ quyền.</div>
           {{else}}
           <form method="post" action="/accounts/{{$a.ID}}/servers" class="site-assignment">
-            <input type="hidden" name="_csrf" value="{{$csrf}}"><span class="form-label">Site được quản lý</span>
-            <div class="site-checks">{{range $s := $servers}}<label class="site-check"><input type="checkbox" name="servers" value="{{$s.ID}}" {{if index $a.ServerIDs $s.ID}}checked{{end}}><span><b>{{$s.Name}}</b><small>{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}}</small></span></label>{{else}}<span class="muted">Chưa có server.</span>{{end}}</div>
+            <input type="hidden" name="_csrf" value="{{$csrf}}">
+            <span class="form-label">Site được quản lý</span>
+            <div class="site-checks">
+              {{range $s := $servers}}
+              <label class="site-check">
+                <input type="checkbox" name="servers" value="{{$s.ID}}" {{if index $a.ServerIDs $s.ID}}checked{{end}}>
+                <span><b>{{$s.Name}}</b><small>{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}}</small></span>
+              </label>
+              {{else}}
+              <span class="muted">Chưa có máy chủ.</span>
+              {{end}}
+            </div>
             <button class="btn small save-sites-btn" type="submit">Lưu phạm vi site</button>
           </form>
           <div class="account-actions">
-            <form method="post" action="/accounts/{{$a.ID}}/password" class="password-reset"><input type="hidden" name="_csrf" value="{{$csrf}}"><input name="password" type="password" placeholder="Mật khẩu tạm mới (≥ 8 ký tự)" minlength="8" required><button class="btn small ghost" type="submit">Đặt lại mật khẩu</button></form>
-            <form method="post" action="/accounts/{{$a.ID}}/delete" class="delete-account-form" onsubmit="return confirm('Xóa tài khoản {{$a.Username}}? FP user đã tạo sẽ được chuyển về admin.');"><input type="hidden" name="_csrf" value="{{$csrf}}"><button class="btn small danger" type="submit">Xóa manager</button></form>
+            <form method="post"
+                  action="/accounts/{{$a.ID}}/password"
+                  class="password-reset"
+                  data-confirm-title="Đặt lại mật khẩu"
+                  data-confirm-message="Đặt lại mật khẩu cho tài khoản {{$a.Username}}? Tất cả phiên đăng nhập hiện tại của tài khoản này sẽ bị đăng xuất."
+                  data-confirm-ok="Đặt lại mật khẩu">
+              <input type="hidden" name="_csrf" value="{{$csrf}}">
+              <input name="password" type="password" placeholder="Mật khẩu tạm mới (≥ 8 ký tự)" minlength="8" required>
+              <button class="btn small ghost" type="submit">Đặt lại mật khẩu</button>
+            </form>
+            <form method="post"
+                  action="/accounts/{{$a.ID}}/delete"
+                  class="delete-account-form"
+                  data-confirm-title="Xóa tài khoản manager"
+                  data-confirm-message="Xóa tài khoản {{$a.Username}}? Các FP user do tài khoản này tạo sẽ được giữ nguyên và chuyển quyền quản lý về Admin."
+                  data-confirm-ok="Xóa tài khoản"
+                  data-confirm-danger="true">
+              <input type="hidden" name="_csrf" value="{{$csrf}}">
+              <button class="btn small danger" type="submit">Xóa manager</button>
+            </form>
           </div>
           {{end}}
         </article>
@@ -31,13 +76,27 @@
     </section>
 
     <aside class="panel create-account-card">
-      <span class="eyebrow">TÀI KHOẢN MỚI</span><h2>Tạo manager</h2><p class="muted">Mọi tài khoản mới luôn là manager và phải đổi mật khẩu khi đăng nhập lần đầu.</p>
+      <h2>Tạo tài khoản manager</h2>
+      <p class="muted">Mọi tài khoản mới luôn có vai trò manager và bắt buộc đổi mật khẩu ở lần đăng nhập đầu tiên.</p>
       <form method="post" action="/accounts" class="stack-form">
         <input type="hidden" name="_csrf" value="{{$csrf}}">
-        <label><span>Username</span><input name="username" autocomplete="off" placeholder="manager-site-a" required></label>
-        <label><span>Mật khẩu tạm</span><input name="password" type="password" minlength="8" placeholder="Tối thiểu 8 ký tự" required></label>
-        <div><span class="form-label">Gán site ngay</span><div class="site-checks compact">{{range $s := $servers}}<label class="site-check"><input type="checkbox" name="servers" value="{{$s.ID}}"><span><b>{{$s.Name}}</b><small>{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}}</small></span></label>{{end}}</div></div>
-        <button class="btn primary full" type="submit"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Tạo tài khoản manager</span></button>
+        <label><span>Tên đăng nhập</span><input name="username" autocomplete="off" placeholder="manager-site-a" required></label>
+        <label><span>Mật khẩu tạm thời</span><input name="password" type="password" minlength="8" placeholder="Tối thiểu 8 ký tự" required></label>
+        <div>
+          <span class="form-label">Gán site ngay</span>
+          <div class="site-checks compact">
+            {{range $s := $servers}}
+            <label class="site-check">
+              <input type="checkbox" name="servers" value="{{$s.ID}}">
+              <span><b>{{$s.Name}}</b><small>{{if $s.Domain}}{{$s.Domain}}{{else}}{{$s.Host}}{{end}}</small></span>
+            </label>
+            {{end}}
+          </div>
+        </div>
+        <button class="btn primary full" type="submit">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Tạo tài khoản manager</span>
+        </button>
       </form>
     </aside>
   </div>

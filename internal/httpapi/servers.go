@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,23 +37,58 @@ func (d Deps) serverEdit(w http.ResponseWriter, r *http.Request) {
 	d.render(w, r, "server_form.html", formData{Server: s, IsNew: false})
 }
 
+type serverDetailView struct {
+	Server       store.Server
+	ActiveTab    string
+	DeployEvents []store.DeployEvent
+	ActiveJobID  string
+}
+
 func (d Deps) serverDetail(w http.ResponseWriter, r *http.Request) {
 	s, ok := d.lookupServer(w, r)
 	if !ok {
 		return
 	}
-	d.render(w, r, "server_detail.html", s)
+	tab := strings.TrimSpace(r.URL.Query().Get("tab"))
+	if tab == "" {
+		tab = "users"
+	}
+	switch tab {
+	case "users", "overview", "certs", "deploy":
+	default:
+		tab = "users"
+	}
+	if tab == "deploy" && !auth.IsAdmin(r) {
+		http.Error(w, "forbidden — admin only", http.StatusForbidden)
+		return
+	}
+	view := serverDetailView{
+		Server:    s,
+		ActiveTab: tab,
+	}
+	if auth.IsAdmin(r) {
+		events, err := d.Store.RecentDeployEvents(s.ID, 30)
+		if err == nil {
+			view.DeployEvents = events
+		}
+		if j := d.activeDeployJob(s.ID); j != nil {
+			view.ActiveJobID = j.ID
+		}
+	}
+	d.render(w, r, "server_detail.html", view)
 }
 
 // serverCreate handles POST /servers.
 func (d Deps) serverCreate(w http.ResponseWriter, r *http.Request) {
-	s, err := parseServerForm(r, newServerDefaults())
+	s, fieldErrs, err := parseServerForm(r, newServerDefaults())
 	if err != nil {
-		d.render(w, r, "server_form.html", formData{Server: s, IsNew: true, Err: err.Error()})
+		w.WriteHeader(http.StatusBadRequest)
+		d.render(w, r, "server_form.html", formData{Server: s, IsNew: true, Err: err.Error(), FieldErrs: fieldErrs})
 		return
 	}
 	created, err := d.Store.CreateServer(s)
 	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
 		d.render(w, r, "server_form.html", formData{Server: s, IsNew: true, Err: friendlyDBErr(err)})
 		return
 	}
@@ -64,13 +101,15 @@ func (d Deps) serverUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, err := parseServerForm(r, cur)
+	s, fieldErrs, err := parseServerForm(r, cur)
 	if err != nil {
-		d.render(w, r, "server_form.html", formData{Server: s, IsNew: false, Err: err.Error()})
+		w.WriteHeader(http.StatusBadRequest)
+		d.render(w, r, "server_form.html", formData{Server: s, IsNew: false, Err: err.Error(), FieldErrs: fieldErrs})
 		return
 	}
 	s.ID = cur.ID
 	if err := d.Store.UpdateServer(s); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
 		d.render(w, r, "server_form.html", formData{Server: s, IsNew: false, Err: friendlyDBErr(err)})
 		return
 	}
@@ -79,11 +118,15 @@ func (d Deps) serverUpdate(w http.ResponseWriter, r *http.Request) {
 
 // serverDelete handles POST /servers/{id}/delete.
 func (d Deps) serverDelete(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseID(w, r)
+	s, ok := d.lookupServer(w, r)
 	if !ok {
 		return
 	}
-	if err := d.Store.DeleteServer(id); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if cn := r.PostFormValue("confirm_name"); cn != "" && cn != s.Name {
+		http.Error(w, "Tên xác nhận không khớp với tên máy chủ.", http.StatusBadRequest)
+		return
+	}
+	if err := d.Store.DeleteServer(s.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -93,9 +136,10 @@ func (d Deps) serverDelete(w http.ResponseWriter, r *http.Request) {
 // --- helpers ---
 
 type formData struct {
-	Server store.Server
-	IsNew  bool
-	Err    string
+	Server    store.Server
+	IsNew     bool
+	Err       string
+	FieldErrs map[string]string
 }
 
 func (d Deps) render(w http.ResponseWriter, r *http.Request, page string, data any) {
@@ -144,9 +188,10 @@ func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
-func parseServerForm(r *http.Request, base store.Server) (store.Server, error) {
+func parseServerForm(r *http.Request, base store.Server) (store.Server, map[string]string, error) {
+	fieldErrs := make(map[string]string)
 	if err := r.ParseForm(); err != nil {
-		return base, err
+		return base, fieldErrs, err
 	}
 	s := base
 	s.Name = strings.TrimSpace(r.PostFormValue("name"))
@@ -157,88 +202,210 @@ func parseServerForm(r *http.Request, base store.Server) (store.Server, error) {
 	s.Domain = strings.TrimSpace(r.PostFormValue("domain"))
 	s.CertEmail = strings.TrimSpace(r.PostFormValue("cert_email"))
 	s.DashUser = strings.TrimSpace(orDefault(r.PostFormValue("dash_user"), "admin"))
+
 	if v := r.PostFormValue("dash_password"); v != "" {
 		s.DashPassword = v
+	}
+	if r.PostFormValue("clear_cf_token") != "" {
+		s.CFToken = ""
 	}
 	if v := strings.TrimSpace(r.PostFormValue("cf_token")); v != "" {
 		s.CFToken = v
 	}
 	s.Domain2 = strings.TrimSpace(r.PostFormValue("domain2"))
+	if r.PostFormValue("clear_cf_token2") != "" {
+		s.CFToken2 = ""
+	}
 	if v := strings.TrimSpace(r.PostFormValue("cf_token2")); v != "" {
 		s.CFToken2 = v
 	}
-	if ak := r.PostFormValue("auth_kind"); ak != "" {
+	if ak := strings.TrimSpace(r.PostFormValue("auth_kind")); ak != "" {
 		s.AuthKind = ak
 	}
 	s.KeyRef = strings.TrimSpace(r.PostFormValue("key_ref"))
-
-	s.SSHPort = parseIntDefault(r.PostFormValue("ssh_port"), s.SSHPort)
-	s.BindPort = parseIntDefault(r.PostFormValue("bind_port"), s.BindPort)
-	s.DashboardPort = parseIntDefault(r.PostFormValue("dashboard_port"), s.DashboardPort)
-	s.VhostHTTPPort = parseIntDefault(r.PostFormValue("vhost_http_port"), s.VhostHTTPPort)
-	s.FpmuPort = parseIntDefault(r.PostFormValue("fpmu_port"), s.FpmuPort)
-	s.BindUDPPort = parseIntDefault(r.PostFormValue("bind_udp_port"), s.BindUDPPort)
-	s.VhostHTTPSPort = parseIntDefault(r.PostFormValue("vhost_https_port"), s.VhostHTTPSPort)
-	s.TCPMuxHTTPConnectPort = parseIntDefault(r.PostFormValue("tcpmux_httpconnect_port"), s.TCPMuxHTTPConnectPort)
-	s.NatPortStart = parseIntDefault(r.PostFormValue("nat_port_start"), s.NatPortStart)
-	s.NatPortEnd = parseIntDefault(r.PostFormValue("nat_port_end"), s.NatPortEnd)
-	s.MaxPortsPerClient = parseIntDefault(r.PostFormValue("max_ports_per_client"), s.MaxPortsPerClient)
 	s.TCPMux = r.PostFormValue("tcp_mux") != ""
 
-	if s.Name == "" || s.Host == "" {
-		return s, errors.New("Name and Host are required")
+	addErr := func(field, msg string) {
+		if _, exists := fieldErrs[field]; !exists {
+			fieldErrs[field] = msg
+		}
 	}
-	// Allowlist values that end up in remote root shell commands / paths.
+
+	// Control character checks (prevent INI / header / shell injection).
+	if hasControlChars(s.Name) {
+		addErr("name", "Tên máy chủ không được chứa ký tự điều khiển hoặc xuống dòng.")
+	}
+	if hasControlChars(s.KeyRef) {
+		addErr("key_ref", "Đường dẫn SSH key không được chứa ký tự điều khiển.")
+	}
+	if hasControlChars(s.DashUser) {
+		addErr("dash_user", "Dashboard user không được chứa ký tự điều khiển hoặc xuống dòng.")
+	}
+	if hasControlChars(s.DashPassword) {
+		addErr("dash_password", "Dashboard password không được chứa ký tự điều khiển hoặc xuống dòng.")
+	}
+	if hasControlChars(s.CFToken) {
+		addErr("cf_token", "Cloudflare token không được chứa ký tự điều khiển hoặc xuống dòng.")
+	}
+	if hasControlChars(s.CFToken2) {
+		addErr("cf_token2", "Cloudflare token phụ không được chứa ký tự điều khiển hoặc xuống dòng.")
+	}
+
+	if s.Name == "" {
+		addErr("name", "Tên máy chủ là bắt buộc.")
+	}
+	if s.Host == "" {
+		addErr("host", "Địa chỉ host/IP là bắt buộc.")
+	} else if !validHostname(s.Host) && net.ParseIP(s.Host) == nil {
+		addErr("host", "Host phải là IP hoặc tên miền hợp lệ.")
+	}
+	if !validSSHUser(s.SSHUser) {
+		addErr("ssh_user", "SSH user chỉ được gồm chữ, số, '.', '_' hoặc '-'.")
+	}
+	if s.AuthKind != "agent" && s.AuthKind != "key_path" {
+		addErr("auth_kind", "Phương thức xác thực SSH không hợp lệ.")
+	}
+	if s.AuthKind == "key_path" && s.KeyRef == "" {
+		addErr("key_ref", "Cần nhập đường dẫn file key khi chọn key file path.")
+	}
 	if !validProject(s.Project) {
-		return s, errors.New("Project chỉ được chữ thường/số/gạch ngang (a-z 0-9 -)")
+		addErr("project", "Project chỉ được chữ thường, số và dấu gạch ngang (a-z 0-9 -).")
 	}
 	if !validPath(s.RemoteBase) {
-		return s, errors.New("Remote base phải là đường dẫn tuyệt đối hợp lệ (/...)")
-	}
-	if !validHostname(s.Host) && !isIPish(s.Host) {
-		return s, errors.New("Host không hợp lệ")
+		addErr("remote_base", "Remote base phải là đường dẫn tuyệt đối hợp lệ và không chứa '..'.")
 	}
 	if !validHostname(s.Domain) {
-		return s, errors.New("Domain không phải hostname hợp lệ")
+		addErr("domain", "Domain chính không phải tên miền hợp lệ.")
 	}
 	if s.Domain2 != "" && !validHostname(s.Domain2) {
-		return s, errors.New("Domain phụ không phải hostname hợp lệ")
+		addErr("domain2", "Domain phụ không phải tên miền hợp lệ.")
+	}
+	if s.Domain != "" && s.Domain2 != "" && strings.EqualFold(s.Domain, s.Domain2) {
+		addErr("domain2", "Domain phụ không được trùng với domain chính.")
 	}
 	if !validEmail(s.CertEmail) {
-		return s, errors.New("Cert email không hợp lệ")
+		addErr("cert_email", "Email cấp chứng chỉ không hợp lệ.")
 	}
-	if s.NatPortStart < 1024 || s.NatPortEnd > 65535 || s.NatPortStart > s.NatPortEnd {
-		return s, errors.New("Dải NAT phải nằm trong 1024–65535 và cổng đầu không lớn hơn cổng cuối")
-	}
-	if s.MaxPortsPerClient < 1 || s.MaxPortsPerClient > 1000 {
-		return s, errors.New("Giới hạn NAT mỗi client phải từ 1 đến 1000")
-	}
-	for _, p := range remote.InterestingPorts(s) {
-		if p >= s.NatPortStart && p <= s.NatPortEnd {
-			return s, errors.New("Dải NAT không được chứa cổng điều khiển FRPS: " + strconv.Itoa(p))
-		}
-	}
-	return s, nil
-}
 
-// isIPish accepts a bare IPv4/host so the Host field may be an IP.
-func isIPish(s string) bool {
-	for _, r := range s {
-		if !(r >= '0' && r <= '9') && r != '.' && r != ':' {
-			return false
+	// Explicit port parsing (no silent fallback on non-numeric input).
+	parseReqPort := func(field, label string, cur int) int {
+		raw := strings.TrimSpace(r.PostFormValue(field))
+		if raw == "" {
+			if cur >= 1 && cur <= 65535 {
+				return cur
+			}
+			addErr(field, label+" là bắt buộc (1–65535).")
+			return cur
 		}
-	}
-	return s != ""
-}
-
-func parseIntDefault(s string, def int) int {
-	if s == "" {
-		return def
-	}
-	if v, err := strconv.Atoi(s); err == nil {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 65535 {
+			addErr(field, label+" phải là số nguyên từ 1 đến 65535.")
+			return cur
+		}
 		return v
 	}
-	return def
+	parseOptPort := func(field, label string) int {
+		raw := strings.TrimSpace(r.PostFormValue(field))
+		if raw == "" || raw == "0" {
+			return 0
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > 65535 {
+			addErr(field, label+" phải là 0 (tắt) hoặc từ 1 đến 65535.")
+			return 0
+		}
+		return v
+	}
+	parseIntRange := func(field, label string, min, max, cur int) int {
+		raw := strings.TrimSpace(r.PostFormValue(field))
+		if raw == "" {
+			if cur >= min && cur <= max {
+				return cur
+			}
+			addErr(field, fmt.Sprintf("%s phải nằm trong %d–%d.", label, min, max))
+			return cur
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < min || v > max {
+			addErr(field, fmt.Sprintf("%s phải là số nguyên từ %d đến %d.", label, min, max))
+			return cur
+		}
+		return v
+	}
+
+	s.SSHPort = parseReqPort("ssh_port", "SSH port", s.SSHPort)
+	s.BindPort = parseReqPort("bind_port", "bindPort", s.BindPort)
+	s.DashboardPort = parseReqPort("dashboard_port", "Cổng dashboard", s.DashboardPort)
+	s.VhostHTTPPort = parseReqPort("vhost_http_port", "Cổng vhostHTTP", s.VhostHTTPPort)
+	s.FpmuPort = parseReqPort("fpmu_port", "Cổng fp-multiuser", s.FpmuPort)
+	s.BindUDPPort = parseOptPort("bind_udp_port", "bind_udp_port")
+	s.VhostHTTPSPort = parseOptPort("vhost_https_port", "vhost_https_port")
+	s.TCPMuxHTTPConnectPort = parseOptPort("tcpmux_httpconnect_port", "tcpmux_httpconnect_port")
+	s.NatPortStart = parseIntRange("nat_port_start", "NAT port bắt đầu", 1024, 65535, s.NatPortStart)
+	s.NatPortEnd = parseIntRange("nat_port_end", "NAT port kết thúc", 1024, 65535, s.NatPortEnd)
+	s.MaxPortsPerClient = parseIntRange("max_ports_per_client", "Giới hạn port mỗi client", 1, 1000, s.MaxPortsPerClient)
+
+	if s.NatPortStart > s.NatPortEnd {
+		addErr("nat_port_start", "Cổng NAT bắt đầu không được lớn hơn cổng kết thúc.")
+	}
+
+	// Port uniqueness across active ports.
+	portEntries := []struct {
+		field string
+		port  int
+	}{
+		{"ssh_port", s.SSHPort},
+		{"bind_port", s.BindPort},
+		{"dashboard_port", s.DashboardPort},
+		{"vhost_http_port", s.VhostHTTPPort},
+		{"fpmu_port", s.FpmuPort},
+		{"bind_udp_port", s.BindUDPPort},
+		{"vhost_https_port", s.VhostHTTPSPort},
+		{"tcpmux_httpconnect_port", s.TCPMuxHTTPConnectPort},
+	}
+	seenPorts := make(map[int]string)
+	for _, pe := range portEntries {
+		if pe.port <= 0 {
+			continue
+		}
+		if prev, dup := seenPorts[pe.port]; dup {
+			addErr(pe.field, fmt.Sprintf("Cổng %d bị trùng với %s.", pe.port, prev))
+		} else {
+			seenPorts[pe.port] = pe.field
+		}
+	}
+
+	// Non-overlap with NAT range.
+	if s.NatPortStart <= s.NatPortEnd {
+		for _, p := range remote.InterestingPorts(s) {
+			if p >= s.NatPortStart && p <= s.NatPortEnd {
+				addErr("nat_port_start", fmt.Sprintf("Dải NAT không được chứa cổng điều khiển FRPS (%d).", p))
+				break
+			}
+		}
+	}
+
+	if len(fieldErrs) > 0 {
+		// Pick a deterministic summary error message.
+		order := []string{
+			"name", "host", "ssh_user", "ssh_port", "auth_kind", "key_ref",
+			"project", "remote_base", "domain", "domain2", "cert_email",
+			"cf_token", "cf_token2", "bind_port", "dashboard_port",
+			"vhost_http_port", "fpmu_port", "bind_udp_port", "vhost_https_port",
+			"tcpmux_httpconnect_port", "nat_port_start", "nat_port_end",
+			"max_ports_per_client", "dash_user", "dash_password",
+		}
+		for _, k := range order {
+			if msg, ok := fieldErrs[k]; ok {
+				return s, fieldErrs, errors.New(msg)
+			}
+		}
+		for _, msg := range fieldErrs {
+			return s, fieldErrs, errors.New(msg)
+		}
+	}
+
+	return s, fieldErrs, nil
 }
 
 func orDefault(v, def string) string {
@@ -250,7 +417,7 @@ func orDefault(v, def string) string {
 
 func friendlyDBErr(err error) string {
 	if strings.Contains(err.Error(), "UNIQUE") {
-		return "A server with this host and project already exists."
+		return "Đã tồn tại máy chủ với cùng địa chỉ host và project này."
 	}
 	return err.Error()
 }

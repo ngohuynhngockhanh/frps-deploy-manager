@@ -13,7 +13,7 @@ Local admin tool to **deploy and manage [frps](https://github.com/fatedier/frp) 
 make bootstrap-go     # one-time: fetch Go toolchain into ~/go-sdk
 make build            # -> bin/frps-deploy-manager
 ./bin/frps-deploy-manager --version
-make run              # serve on http://127.0.0.1:2050  (admin / NhapHang123@)
+make run              # serve on http://127.0.0.1:2050 (initial admin password from FDM_ADMIN_INITIAL_PASSWORD or logged on first boot)
 ```
 
 ## Layout
