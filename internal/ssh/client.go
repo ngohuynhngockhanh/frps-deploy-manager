@@ -4,8 +4,10 @@
 package ssh
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -33,6 +35,7 @@ type Config struct {
 // Client wraps an SSH connection plus the host key that was seen/pinned.
 type Client struct {
 	ssh          *xssh.Client
+	agentConn    io.Closer
 	SeenHostKey  string // authorized_keys line observed this connection
 	PinnedOnDial bool   // true if TOFU recorded a new key
 }
@@ -42,47 +45,69 @@ func Dial(cfg Config) (*Client, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 12 * time.Second
 	}
-	auth, err := authMethods(cfg)
+
+	var pinnedPK xssh.PublicKey
+	var hostKeyAlgs []string
+	if strings.TrimSpace(cfg.PinnedHostKey) != "" {
+		pk, _, _, _, err := xssh.ParseAuthorizedKey([]byte(cfg.PinnedHostKey))
+		if err != nil {
+			return nil, fmt.Errorf("invalid pinned host key for %s: %w", cfg.Host, err)
+		}
+		pinnedPK = pk
+		hostKeyAlgs = []string{pk.Type()}
+	}
+
+	auth, agentConn, err := authMethods(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	c := &Client{}
+	c := &Client{agentConn: agentConn}
 	hkCb := func(_ string, _ net.Addr, key xssh.PublicKey) error {
 		line := strings.TrimSpace(string(xssh.MarshalAuthorizedKey(key)))
 		c.SeenHostKey = line
-		if cfg.PinnedHostKey == "" {
+		if pinnedPK == nil {
 			c.PinnedOnDial = true // TOFU: accept and let caller persist it
 			return nil
 		}
-		if strings.TrimSpace(cfg.PinnedHostKey) != line {
+		if !bytes.Equal(key.Marshal(), pinnedPK.Marshal()) {
 			return fmt.Errorf("host key mismatch for %s: pinned=%s got=%s (possible MITM)",
-				cfg.Host, safeFingerprint(cfg.PinnedHostKey), xssh.FingerprintSHA256(key))
+				cfg.Host, xssh.FingerprintSHA256(pinnedPK), xssh.FingerprintSHA256(key))
 		}
 		return nil
 	}
 
 	clientCfg := &xssh.ClientConfig{
-		User:            cfg.User,
-		Auth:            auth,
-		HostKeyCallback: hkCb,
-		Timeout:         cfg.Timeout,
+		User:              cfg.User,
+		Auth:              auth,
+		HostKeyCallback:   hkCb,
+		HostKeyAlgorithms: hostKeyAlgs,
+		Timeout:           cfg.Timeout,
 	}
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
 	conn, err := xssh.Dial("tcp", addr, clientCfg)
 	if err != nil {
+		if agentConn != nil {
+			_ = agentConn.Close()
+		}
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
 	c.ssh = conn
 	return c, nil
 }
 
-// Close closes the underlying connection.
+// Close closes the underlying SSH connection and any ssh-agent socket.
 func (c *Client) Close() error {
+	var sshErr, agentErr error
 	if c.ssh != nil {
-		return c.ssh.Close()
+		sshErr = c.ssh.Close()
+		c.ssh = nil
 	}
-	return nil
+	if c.agentConn != nil {
+		agentErr = c.agentConn.Close()
+		c.agentConn = nil
+	}
+	return errors.Join(sshErr, agentErr)
 }
 
 // Fingerprint returns the SHA256 fingerprint of the seen host key, if any.
@@ -100,13 +125,15 @@ func safeFingerprint(line string) string {
 	return xssh.FingerprintSHA256(pk)
 }
 
-func authMethods(cfg Config) ([]xssh.AuthMethod, error) {
+func authMethods(cfg Config) ([]xssh.AuthMethod, io.Closer, error) {
 	switch cfg.AuthKind {
 	case "", "agent":
 		var methods []xssh.AuthMethod
+		var agentConn io.Closer
 		// Prefer a running ssh-agent when available.
 		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 			if conn, err := net.Dial("unix", sock); err == nil {
+				agentConn = conn
 				methods = append(methods, xssh.PublicKeysCallback(agent.NewClient(conn).Signers))
 			}
 		}
@@ -116,22 +143,25 @@ func authMethods(cfg Config) ([]xssh.AuthMethod, error) {
 			methods = append(methods, xssh.PublicKeys(signers...))
 		}
 		if len(methods) == 0 {
-			return nil, errors.New("no ssh-agent and no usable ~/.ssh identity; use key_path auth")
+			if agentConn != nil {
+				_ = agentConn.Close()
+			}
+			return nil, nil, errors.New("no ssh-agent and no usable ~/.ssh identity; use key_path auth")
 		}
-		return methods, nil
+		return methods, agentConn, nil
 	case "key_path":
 		path := expandHome(cfg.KeyRef)
 		buf, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read key %s: %w", path, err)
+			return nil, nil, fmt.Errorf("read key %s: %w", path, err)
 		}
 		signer, err := xssh.ParsePrivateKey(buf)
 		if err != nil {
-			return nil, fmt.Errorf("parse key %s: %w", path, err)
+			return nil, nil, fmt.Errorf("parse key %s: %w", path, err)
 		}
-		return []xssh.AuthMethod{xssh.PublicKeys(signer)}, nil
+		return []xssh.AuthMethod{xssh.PublicKeys(signer)}, nil, nil
 	default:
-		return nil, fmt.Errorf("unknown auth kind %q", cfg.AuthKind)
+		return nil, nil, fmt.Errorf("unknown auth kind %q", cfg.AuthKind)
 	}
 }
 

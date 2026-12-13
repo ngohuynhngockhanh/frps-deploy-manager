@@ -11,7 +11,13 @@ import (
 // fp-multiuser plugin so new credentials take effect. Existing tunnels are
 // unaffected — the plugin is only consulted at frpc Login.
 func (d *Deployer) SyncFrpUsers(s store.Server) error {
-	client, err := ssh.Dial(SSHConfig(s))
+	unlock, ok := d.TryLockServer(s.ID)
+	if !ok {
+		return ErrServerBusy
+	}
+	defer unlock()
+
+	client, _, err := d.dialSSH(s)
 	if err != nil {
 		return err
 	}
@@ -24,7 +30,7 @@ func (d *Deployer) SyncFrpUsers(s store.Server) error {
 	if err := client.WriteFile(s.RemotePath()+"/conf/tokens.txt", tokens, 0o600); err != nil {
 		return fmt.Errorf("write tokens: %w", err)
 	}
-	if _, err := client.MustRun(fmt.Sprintf("systemctl restart fp-multiuser-%s", s.Project)); err != nil {
+	if _, err := client.MustRun("systemctl restart " + ssh.ShellQuote("fp-multiuser-"+s.Project)); err != nil {
 		return fmt.Errorf("restart fp-multiuser: %w", err)
 	}
 	return nil

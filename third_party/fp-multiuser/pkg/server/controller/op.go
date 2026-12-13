@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/subtle"
 	"net/http"
 
 	plugin "github.com/fatedier/frp/pkg/plugin/server"
@@ -25,7 +26,7 @@ func (c *OpController) HandleLogin(ctx *gin.Context) (interface{}, error) {
 	var r plugin.Request
 	var content plugin.LoginContent
 	r.Content = &content
-	if err := ctx.BindJSON(&r); err != nil {
+	if err := ctx.ShouldBindJSON(&r); err != nil {
 		return nil, &HTTPError{
 			Code: http.StatusBadRequest,
 			Err:  err,
@@ -34,10 +35,11 @@ func (c *OpController) HandleLogin(ctx *gin.Context) (interface{}, error) {
 
 	var res plugin.Response
 	token := content.Metas["token"]
+	expected, exists := c.tokens[content.User]
 	if content.User == "" || token == "" {
 		res.Reject = true
 		res.RejectReason = "user or meta token can not be empty"
-	} else if c.tokens[content.User] == token {
+	} else if exists && subtle.ConstantTimeCompare([]byte(expected), []byte(token)) == 1 {
 		res.Unchange = true
 	} else {
 		res.Reject = true
