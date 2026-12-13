@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -434,5 +435,135 @@ func TestWriteFileAndUploadFileAtomic(t *testing.T) {
 				t.Fatalf("leftover temp file in %s: %s", dir, e.Name())
 			}
 		}
+	}
+}
+
+func TestHostKeyAlgorithmsForRSAAndEd25519(t *testing.T) {
+	_, edLine := generateTestKeyPair(t)
+	edPK, _, _, _, err := xssh.ParseAuthorizedKey([]byte(edLine))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edAlgs := hostKeyAlgorithmsFor(edPK)
+	if len(edAlgs) != 1 || edAlgs[0] != xssh.KeyAlgoED25519 {
+		t.Fatalf("ed25519 algs = %v, want [%s]", edAlgs, xssh.KeyAlgoED25519)
+	}
+
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaSigner, err := xssh.NewSignerFromKey(rsaPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaAlgs := hostKeyAlgorithmsFor(rsaSigner.PublicKey())
+	wantRSA := []string{xssh.KeyAlgoRSASHA512, xssh.KeyAlgoRSASHA256, xssh.KeyAlgoRSA}
+	if len(rsaAlgs) != len(wantRSA) {
+		t.Fatalf("rsa algs = %v, want %v", rsaAlgs, wantRSA)
+	}
+	for i := range wantRSA {
+		if rsaAlgs[i] != wantRSA[i] {
+			t.Fatalf("rsa algs[%d] = %q, want %q", i, rsaAlgs[i], wantRSA[i])
+		}
+	}
+}
+
+func TestDialPinnedRSASHA2HostKey(t *testing.T) {
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSigner, err := xssh.NewSignerFromKey(rsaPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Restrict host key algorithm to SHA-2 RSA only (matching modern OpenSSH).
+	sha2Signer, err := xssh.NewSignerWithAlgorithms(rawSigner.(xssh.AlgorithmSigner), []string{
+		xssh.KeyAlgoRSASHA512,
+		xssh.KeyAlgoRSASHA256,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaHostKeyLine := strings.TrimSpace(string(xssh.MarshalAuthorizedKey(rawSigner.PublicKey())))
+
+	cfg := &xssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(sha2Signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sc, _, reqs, err := xssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				xssh.DiscardRequests(reqs)
+			}(nc)
+		}
+	}()
+
+	// Fake agent so authMethods succeeds.
+	sockPath := filepath.Join(t.TempDir(), "agent.sock")
+	aln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aln.Close() })
+	_, clientPriv, _ := ed25519.GenerateKey(rand.Reader)
+	kr := agent.NewKeyring()
+	_ = kr.Add(agent.AddedKey{PrivateKey: clientPriv})
+	go func() {
+		for {
+			c, err := aln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				_ = agent.ServeAgent(kr, conn)
+				_ = conn.Close()
+			}(c)
+		}
+	}()
+	t.Setenv("SSH_AUTH_SOCK", sockPath)
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+
+	c, err := Dial(Config{
+		Host:          host,
+		Port:          port,
+		User:          "root",
+		AuthKind:      "agent",
+		PinnedHostKey: rsaHostKeyLine,
+	})
+	if err != nil {
+		t.Fatalf("Dial against SHA-2 RSA server failed: %v", err)
+	}
+	_ = c.Close()
+
+	// Mismatched RSA pinned key must still fail.
+	otherRSA, _ := rsa.GenerateKey(rand.Reader, 2048)
+	otherSigner, _ := xssh.NewSignerFromKey(otherRSA)
+	otherLine := strings.TrimSpace(string(xssh.MarshalAuthorizedKey(otherSigner.PublicKey())))
+	if _, err := Dial(Config{
+		Host:          host,
+		Port:          port,
+		User:          "root",
+		AuthKind:      "agent",
+		PinnedHostKey: otherLine,
+	}); err == nil || !strings.Contains(err.Error(), "host key mismatch") {
+		t.Fatalf("expected host key mismatch error, got %v", err)
 	}
 }

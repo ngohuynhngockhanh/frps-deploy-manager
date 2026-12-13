@@ -54,7 +54,7 @@ func Dial(cfg Config) (*Client, error) {
 			return nil, fmt.Errorf("invalid pinned host key for %s: %w", cfg.Host, err)
 		}
 		pinnedPK = pk
-		hostKeyAlgs = []string{pk.Type()}
+		hostKeyAlgs = hostKeyAlgorithmsFor(pk)
 	}
 
 	auth, agentConn, err := authMethods(cfg)
@@ -192,6 +192,16 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+// hostKeyAlgorithmsFor returns the SSH HostKeyAlgorithms list to offer for a
+// pinned public key. OpenSSH disables SHA-1 ssh-rsa in favor of rsa-sha2-512
+// and rsa-sha2-256 even though MarshalAuthorizedKey reports key type "ssh-rsa".
+func hostKeyAlgorithmsFor(pk xssh.PublicKey) []string {
+	if pk.Type() == xssh.KeyAlgoRSA {
+		return []string{xssh.KeyAlgoRSASHA512, xssh.KeyAlgoRSASHA256, xssh.KeyAlgoRSA}
+	}
+	return []string{pk.Type()}
 }
 
 // mustParse parses an authorized_keys line into a public key; returns nil on
