@@ -9,9 +9,6 @@ import (
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/store"
 )
 
-// PointDNS upserts A records for <domain> and *.<domain> in Cloudflare, both
-// pointing at the VPS public IP (DNS-only, not proxied — frps control/vhost
-// ports are non-HTTP and must reach the VPS directly). Returns the IP used.
 // cfToken returns the server's own Cloudflare token if set, else the global one.
 func (d *Deployer) cfToken(s store.Server) string {
 	if s.CFToken != "" {
@@ -20,6 +17,9 @@ func (d *Deployer) cfToken(s store.Server) string {
 	return d.CFToken
 }
 
+// PointDNS upserts A records for <domain> and *.<domain> in Cloudflare, both
+// pointing at the VPS public IP (DNS-only, not proxied — frps control/vhost
+// ports are non-HTTP and must reach the VPS directly). Returns the IP used.
 func (d *Deployer) PointDNS(s store.Server) (string, error) {
 	return d.PointDNSFor(s, s.Domain, d.cfToken(s))
 }
@@ -33,7 +33,7 @@ func (d *Deployer) PointDNSFor(s store.Server, domain, tok string) (string, erro
 	if domain == "" {
 		return "", fmt.Errorf("server has no domain")
 	}
-	client, err := ssh.Dial(SSHConfig(s))
+	client, _, err := d.dialSSH(s)
 	if err != nil {
 		return "", err
 	}
@@ -69,14 +69,25 @@ func (d *Deployer) IssueCertCloudflare(s store.Server, actor string, log LogFn) 
 // given Cloudflare token and installs its own nginx block. Used for both the
 // primary and the optional secondary domain of a server.
 func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor string, log LogFn) (store.Cert, error) {
+	unlock, ok := d.TryLockServer(s.ID)
+	if !ok {
+		return store.Cert{}, ErrServerBusy
+	}
+	defer unlock()
+
 	step := func(phase string, ok bool, detail string) {
-		_ = d.Store.AddDeployEvent(s.ID, actor, phase, ok, detail)
+		if d.Store != nil {
+			_ = d.Store.AddDeployEvent(s.ID, actor, phase, ok, detail)
+		}
 		if log != nil {
 			log(phase, ok, detail)
 		}
 	}
 	if tok == "" {
 		return store.Cert{}, fmt.Errorf("no Cloudflare token configured")
+	}
+	if strings.ContainsAny(tok, "\r\n\x00") {
+		return store.Cert{}, fmt.Errorf("invalid control character in Cloudflare token")
 	}
 	if domain == "" || s.CertEmail == "" {
 		return store.Cert{}, fmt.Errorf("server needs a domain and cert email")
@@ -85,7 +96,7 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 	sd := s
 	sd.Domain = domain
 
-	client, err := ssh.Dial(SSHConfig(s))
+	client, s, err := d.dialSSH(s)
 	if err != nil {
 		return store.Cert{}, err
 	}
@@ -93,11 +104,11 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 
 	// 1) Ensure the dns-cloudflare plugin is available (certbot is a pip venv).
 	if client.Out("certbot plugins 2>/dev/null | grep -c dns-cloudflare") == "0" {
-		pip := client.Out("command -v /opt/certbot/bin/pip || command -v pip3 || command -v pip")
+		pip := strings.TrimSpace(client.Out("command -v /opt/certbot/bin/pip || command -v pip3 || command -v pip"))
 		if pip == "" {
 			return store.Cert{}, fmt.Errorf("cannot find pip to install certbot-dns-cloudflare")
 		}
-		if out, err := client.MustRun(pip + " install --quiet certbot-dns-cloudflare 2>&1"); err != nil {
+		if out, err := client.MustRun(ssh.ShellQuote(pip) + " install --quiet certbot-dns-cloudflare 2>&1"); err != nil {
 			return store.Cert{}, fmt.Errorf("install plugin: %s", tail(out, 400))
 		}
 	}
@@ -112,9 +123,9 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 
 	// 3) Issue wildcard cert (idempotent).
 	cmd := fmt.Sprintf("certbot certonly --dns-cloudflare --dns-cloudflare-credentials %s "+
-		"--dns-cloudflare-propagation-seconds 30 -d %s -d '*.%s' --cert-name %s "+
+		"--dns-cloudflare-propagation-seconds 30 -d %s -d %s --cert-name %s "+
 		"--agree-tos -m %s --non-interactive --keep-until-expiring 2>&1",
-		ini, domain, domain, domain, s.CertEmail)
+		ssh.ShellQuote(ini), ssh.ShellQuote(domain), ssh.ShellQuote("*."+domain), ssh.ShellQuote(domain), ssh.ShellQuote(s.CertEmail))
 	out, err := client.Run(cmd)
 	if err != nil {
 		return store.Cert{}, fmt.Errorf("run certbot: %w", err)
@@ -130,8 +141,7 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 		return store.Cert{}, err
 	}
 	// Provide $connection_upgrade map once (idempotent include file).
-	if err := client.WriteFile("/etc/nginx/conf.d/fdm-upgrade.conf",
-		[]byte("map $http_upgrade $connection_upgrade { default upgrade; '' close; }\n"), 0o644); err != nil {
+	if err := ensureNginxUpgradeMap(client); err != nil {
 		return store.Cert{}, err
 	}
 	avail := "/etc/nginx/sites-available/" + domain + ".conf"
@@ -139,7 +149,7 @@ func (d *Deployer) IssueCertCloudflareFor(s store.Server, domain, tok, actor str
 	if err := client.WriteFile(avail, conf, 0o644); err != nil {
 		return store.Cert{}, err
 	}
-	if _, err := client.MustRun(fmt.Sprintf("ln -sf %s %s", avail, enabled)); err != nil {
+	if _, err := client.MustRun(fmt.Sprintf("ln -sf %s %s", ssh.ShellQuote(avail), ssh.ShellQuote(enabled))); err != nil {
 		return store.Cert{}, err
 	}
 	if out, err := client.MustRun("nginx -t 2>&1"); err != nil {

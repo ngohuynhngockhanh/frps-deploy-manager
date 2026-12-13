@@ -1,20 +1,38 @@
 package remote
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"strings"
 
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/ssh"
 	"github.com/ngohuynhngockhanh/frps-deploy-manager/internal/store"
 )
 
+func ensureNginxUpgradeMap(client *ssh.Client) error {
+	return client.WriteFile(
+		"/etc/nginx/conf.d/fdm-upgrade.conf",
+		[]byte("map $http_upgrade $connection_upgrade { default upgrade; '' close; }\n"),
+		0o644,
+	)
+}
+
 // IssueCert installs the nginx server block for the server's domain, obtains (or
 // renews) a Let's Encrypt certificate via certbot --nginx, then reads the cert
 // back and records its metadata. staging uses LE's staging CA for testing.
 func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log LogFn) (store.Cert, error) {
+	unlock, ok := d.TryLockServer(s.ID)
+	if !ok {
+		return store.Cert{}, ErrServerBusy
+	}
+	defer unlock()
+
 	step := func(phase string, ok bool, detail string) {
-		_ = d.Store.AddDeployEvent(s.ID, actor, phase, ok, detail)
+		if d.Store != nil {
+			_ = d.Store.AddDeployEvent(s.ID, actor, phase, ok, detail)
+		}
 		if log != nil {
 			log(phase, ok, detail)
 		}
@@ -26,7 +44,7 @@ func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log Log
 		return store.Cert{}, fmt.Errorf("server has no cert email configured")
 	}
 
-	client, err := ssh.Dial(SSHConfig(s))
+	client, s, err := d.dialSSH(s)
 	if err != nil {
 		return store.Cert{}, err
 	}
@@ -36,26 +54,37 @@ func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log Log
 		return store.Cert{}, fmt.Errorf("certbot not installed on remote")
 	}
 
-	// 1) nginx server block.
-	conf, err := render("nginx.conf.tmpl", s)
-	if err != nil {
-		return store.Cert{}, err
-	}
+	// 1) nginx server block (do not clobber an existing SSL block).
 	avail := "/etc/nginx/sites-available/" + s.Domain + ".conf"
 	enabled := "/etc/nginx/sites-enabled/" + s.Domain + ".conf"
-	if err := client.WriteFile(avail, conf, 0o644); err != nil {
-		return store.Cert{}, fmt.Errorf("write nginx conf: %w", err)
+	hasSSL := false
+	if existing, err := client.ReadFile(avail); err == nil && strings.Contains(string(existing), "ssl_certificate") {
+		hasSSL = true
 	}
-	if _, err := client.MustRun(fmt.Sprintf("ln -sf %s %s", avail, enabled)); err != nil {
-		return store.Cert{}, err
+	if !hasSSL {
+		conf, err := render("nginx.conf.tmpl", s)
+		if err != nil {
+			return store.Cert{}, err
+		}
+		if err := ensureNginxUpgradeMap(client); err != nil {
+			return store.Cert{}, fmt.Errorf("write nginx upgrade map: %w", err)
+		}
+		if err := client.WriteFile(avail, conf, 0o644); err != nil {
+			return store.Cert{}, fmt.Errorf("write nginx conf: %w", err)
+		}
+		if _, err := client.MustRun(fmt.Sprintf("ln -sf %s %s", ssh.ShellQuote(avail), ssh.ShellQuote(enabled))); err != nil {
+			return store.Cert{}, err
+		}
+		if out, err := client.MustRun("nginx -t 2>&1"); err != nil {
+			return store.Cert{}, fmt.Errorf("nginx config test failed: %s", out)
+		}
+		if _, err := client.MustRun("systemctl reload nginx"); err != nil {
+			return store.Cert{}, err
+		}
+		step("nginx", true, "server block for "+s.Domain+" installed")
+	} else {
+		step("nginx", true, "existing SSL server block preserved for "+s.Domain)
 	}
-	if out, err := client.MustRun("nginx -t 2>&1"); err != nil {
-		return store.Cert{}, fmt.Errorf("nginx config test failed: %s", out)
-	}
-	if _, err := client.MustRun("systemctl reload nginx"); err != nil {
-		return store.Cert{}, err
-	}
-	step("nginx", true, "server block for "+s.Domain+" installed")
 
 	// 2) certbot issuance (idempotent; won't reissue a still-valid cert).
 	stagingFlag := ""
@@ -63,7 +92,7 @@ func (d *Deployer) IssueCert(s store.Server, staging bool, actor string, log Log
 		stagingFlag = " --staging"
 	}
 	cmd := fmt.Sprintf("certbot --nginx -d %s --non-interactive --agree-tos -m %s --redirect --keep-until-expiring%s 2>&1",
-		s.Domain, s.CertEmail, stagingFlag)
+		ssh.ShellQuote(s.Domain), ssh.ShellQuote(s.CertEmail), stagingFlag)
 	out, err := client.Run(cmd)
 	if err != nil {
 		return store.Cert{}, fmt.Errorf("run certbot: %w", err)
@@ -106,17 +135,37 @@ func (d *Deployer) refreshCertFromRemote(client *ssh.Client, s store.Server, dom
 // RefreshAllCerts re-reads expiry for every deployed server that has a domain.
 // Errors are returned per-server for logging; it never aborts the sweep.
 func (d *Deployer) RefreshAllCerts() []error {
+	return d.RefreshAllCertsContext(context.Background())
+}
+
+// RefreshAllCertsContext re-reads expiry for every deployed server that has a
+// domain, stopping early if ctx is canceled.
+func (d *Deployer) RefreshAllCertsContext(ctx context.Context) []error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return []error{err}
+	}
 	servers, err := d.Store.ListServers()
 	if err != nil {
 		return []error{err}
 	}
 	var errs []error
 	for _, s := range servers {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		if s.Domain == "" || s.Status != "ready" {
 			continue
 		}
 		if _, err := d.RefreshCert(s); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", s.Domain, err))
+		}
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
 		}
 		if s.Domain2 != "" {
 			if _, err := d.RefreshCertDomain(s, s.Domain2); err != nil {
@@ -135,7 +184,7 @@ func (d *Deployer) RefreshCert(s store.Server) (store.Cert, error) {
 // RefreshCertDomain re-reads the cert for a specific domain on the server (the
 // primary or the optional secondary) for expiry tracking.
 func (d *Deployer) RefreshCertDomain(s store.Server, domain string) (store.Cert, error) {
-	client, err := ssh.Dial(SSHConfig(s))
+	client, s, err := d.dialSSH(s)
 	if err != nil {
 		return store.Cert{}, err
 	}

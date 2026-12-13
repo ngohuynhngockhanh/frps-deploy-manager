@@ -47,8 +47,7 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		s.Run()
-		return nil
+		return s.Run()
 	},
 }
 
@@ -66,10 +65,20 @@ func ParseTokensFromFile(file string) (map[string]string, error) {
 	ret := make(map[string]string)
 	rows := strings.Split(string(buf), "\n")
 	for _, row := range rows {
-		kvs := strings.SplitN(row, "=", 2)
-		if len(kvs) == 2 {
-			ret[strings.TrimSpace(kvs[0])] = strings.TrimSpace(kvs[1])
+		row = strings.TrimSpace(row)
+		if row == "" || strings.HasPrefix(row, "#") {
+			continue
 		}
+		kvs := strings.SplitN(row, "=", 2)
+		if len(kvs) != 2 {
+			continue
+		}
+		user := strings.TrimSpace(kvs[0])
+		tok := strings.TrimSpace(kvs[1])
+		if user == "" || tok == "" {
+			continue
+		}
+		ret[user] = tok
 	}
 	return ret, nil
 }
