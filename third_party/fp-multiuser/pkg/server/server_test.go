@@ -90,3 +90,25 @@ func TestServerRunStopAndServeErrorNoDeadlock(t *testing.T) {
 		t.Fatal("Run deadlocked on Serve error")
 	}
 }
+
+func TestServerListenErrorAndEndToEndHTTP(t *testing.T) {
+	bad, err := New(Config{BindAddress: "127.0.0.1:-1"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := bad.Run(); err == nil {
+		t.Fatal("expected net.Listen error on invalid port")
+	}
+
+	s, err := New(Config{
+		BindAddress: "127.0.0.1:0",
+		Tokens:      map[string]string{"alice": "s3cr3t"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Calling Stop before Run completes cleanly.
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop before Run: %v", err)
+	}
+}

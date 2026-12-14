@@ -14,6 +14,9 @@ import (
 
 // withSFTP opens an SFTP subsystem and runs fn against it.
 func (c *Client) withSFTP(fn func(*sftp.Client) error) error {
+	if c == nil || c.ssh == nil {
+		return errors.New("ssh client is closed")
+	}
 	sc, err := sftp.NewClient(c.ssh)
 	if err != nil {
 		return fmt.Errorf("open sftp: %w", err)
