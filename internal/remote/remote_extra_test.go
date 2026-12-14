@@ -327,10 +327,10 @@ func TestProvisionHappyPathModesEventsAndConcurrentEditPreserved(t *testing.T) {
 	defer rc.Close()
 
 	for path, wantMode := range map[string]os.FileMode{
-		"/opt/frp/proj1/bin/frps":                       0o755,
-		"/opt/frp/proj1/bin/fp-multiuser":               0o755,
-		"/opt/frp/proj1/conf/tokens.txt":                0o600,
-		"/opt/frp/proj1/conf/frps.ini":                  0o600,
+		"/opt/frp/proj1/bin/frps":                        0o755,
+		"/opt/frp/proj1/bin/fp-multiuser":                0o755,
+		"/opt/frp/proj1/conf/tokens.txt":                 0o600,
+		"/opt/frp/proj1/conf/frps.ini":                   0o600,
 		"/etc/systemd/system/fp-multiuser-proj1.service": 0o644,
 		"/etc/systemd/system/frps-proj1.service":         0o644,
 	} {

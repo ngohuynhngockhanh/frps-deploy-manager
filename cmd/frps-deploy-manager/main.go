@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -55,6 +57,13 @@ func main() {
 }
 
 func run(cfg config.Config) error {
+	// Graceful shutdown on SIGINT/SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runContext(ctx, cfg)
+}
+
+func runContext(ctx context.Context, cfg config.Config) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
@@ -99,6 +108,11 @@ func run(cfg config.Config) error {
 			"Keep this on a trusted/VPN network + firewall; NEVER expose to the internet.", cfg.BindAddr)
 	}
 
+	ln, err := net.Listen("tcp", cfg.BindAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.BindAddr, err)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.BindAddr,
 		Handler:           handler,
@@ -107,19 +121,29 @@ func run(cfg config.Config) error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// Graceful shutdown on SIGINT/SIGTERM.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	loopCtx, cancelLoops := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	defer func() {
+		cancelLoops()
+		bgWG.Wait()
+	}()
 
 	// Background certificate-expiry refresh (every 12h, after a short delay) and
 	// periodic session / deploy-event / rate-limit cleanup (every 30m).
-	go certRefreshLoop(ctx, deployer)
-	go cleanupLoop(ctx, st, authMgr)
+	bgWG.Add(2)
+	go func() {
+		defer bgWG.Done()
+		certRefreshLoop(loopCtx, deployer)
+	}()
+	go func() {
+		defer bgWG.Done()
+		cleanupLoop(loopCtx, st, authMgr)
+	}()
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("frps-deploy-manager %s listening on http://%s", version, cfg.BindAddr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("frps-deploy-manager %s listening on http://%s", version, ln.Addr().String())
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -165,12 +189,18 @@ func loadCloudflareToken(cfg config.Config, sealer *crypto.Sealer) string {
 // certRefreshLoop periodically re-reads certificate expiry for all deployed
 // servers so the dashboard "days remaining" badges stay current.
 func certRefreshLoop(ctx context.Context, deployer *remote.Deployer) {
+	certRefreshLoopWithTiming(ctx, deployer, 30*time.Second, 12*time.Hour)
+}
+
+func certRefreshLoopWithTiming(ctx context.Context, deployer *remote.Deployer, initialDelay, interval time.Duration) {
+	timer := time.NewTimer(initialDelay)
 	select {
-	case <-time.After(30 * time.Second):
+	case <-timer.C:
 	case <-ctx.Done():
+		timer.Stop()
 		return
 	}
-	ticker := time.NewTicker(12 * time.Hour)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		for _, err := range deployer.RefreshAllCertsContext(ctx) {
@@ -187,6 +217,10 @@ func certRefreshLoop(ctx context.Context, deployer *remote.Deployer) {
 // cleanupLoop periodically purges expired sessions, old deploy audit events,
 // and stale auth rate-limit buckets.
 func cleanupLoop(ctx context.Context, st *store.Store, authMgr *auth.Manager) {
+	cleanupLoopWithInterval(ctx, st, authMgr, 30*time.Minute)
+}
+
+func cleanupLoopWithInterval(ctx context.Context, st *store.Store, authMgr *auth.Manager, interval time.Duration) {
 	run := func() {
 		now := time.Now()
 		if st != nil {
@@ -202,7 +236,7 @@ func cleanupLoop(ctx context.Context, st *store.Store, authMgr *auth.Manager) {
 		}
 	}
 	run()
-	ticker := time.NewTicker(30 * time.Minute)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {

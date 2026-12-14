@@ -63,17 +63,17 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 			Data: struct {
 				Servers []struct {
 					store.Server
-					HasCert, HasCert2      bool
-					CertDays, Cert2Days    int
-					FrpUserCount           int
+					HasCert, HasCert2   bool
+					CertDays, Cert2Days int
+					FrpUserCount        int
 				}
 				Total, Ready, CertWarnings, Unprovisioned int
 			}{
 				Servers: []struct {
 					store.Server
-					HasCert, HasCert2      bool
-					CertDays, Cert2Days    int
-					FrpUserCount           int
+					HasCert, HasCert2   bool
+					CertDays, Cert2Days int
+					FrpUserCount        int
 				}{{Server: sampleSrv, HasCert: true, CertDays: 20, HasCert2: true, Cert2Days: 80, FrpUserCount: 3}},
 				Total: 1, Ready: 1, CertWarnings: 1,
 			},
@@ -182,7 +182,7 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 			TrafficOutHuman string
 		}{Online: false, Error: "offline"}},
 		{"_testssh.html", struct {
-			OK, NewlyPinned bool
+			OK, NewlyPinned  bool
 			Err, Fingerprint string
 			Facts            ssh.Facts
 			Conflicts        []struct {
@@ -194,10 +194,10 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 		{"_cert.html", struct {
 			Server  store.Server
 			Domains []struct {
-				Domain           string
-				Cert             *store.Cert
-				HasCert, HasCF   bool
-				Primary          bool
+				Domain         string
+				Cert           *store.Cert
+				HasCert, HasCF bool
+				Primary        bool
 			}
 			IsAdmin  bool
 			Err, Msg string
@@ -236,9 +236,9 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 			}{{FrpUser: store.FrpUser{ID: 1, Username: "cam1", CreatedByID: 1}, Token: "tok1", CanManage: true}},
 		}},
 		{"_deploy.html", struct {
-			JobID, Err, BusyMsg string
+			JobID, Err, BusyMsg      string
 			Streaming, Running, Done bool
-			Steps []struct {
+			Steps                    []struct {
 				Phase  string
 				OK     bool
 				Detail string
@@ -246,9 +246,9 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 			Server store.Server
 		}{JobID: "abc", Streaming: true, Running: true, Server: sampleSrv}},
 		{"_deploy.html", struct {
-			JobID, Err, BusyMsg string
+			JobID, Err, BusyMsg      string
 			Streaming, Running, Done bool
-			Steps []struct {
+			Steps                    []struct {
 				Phase  string
 				OK     bool
 				Detail string

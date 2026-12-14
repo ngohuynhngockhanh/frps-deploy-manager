@@ -181,8 +181,8 @@ func TestDBFilePermissions(t *testing.T) {
 
 type failingSealer struct{}
 
-func (failingSealer) Seal([]byte) ([]byte, error)   { return nil, errors.New("seal boom") }
-func (failingSealer) Open([]byte) ([]byte, error)   { return nil, errors.New("open boom") }
+func (failingSealer) Seal([]byte) ([]byte, error) { return nil, errors.New("seal boom") }
+func (failingSealer) Open([]byte) ([]byte, error) { return nil, errors.New("open boom") }
 
 func TestSealingAADAndLegacyCompatibility(t *testing.T) {
 	dir := t.TempDir()

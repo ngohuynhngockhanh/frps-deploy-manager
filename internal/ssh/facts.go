@@ -7,8 +7,8 @@ import (
 
 // Facts summarises the remote host's relevant capabilities and port usage.
 type Facts struct {
-	Uname      string         // "Linux 6.x x86_64"
-	Arch       string         // "x86_64"
+	Uname      string // "Linux 6.x x86_64"
+	Arch       string // "x86_64"
 	HasNginx   bool
 	HasCertbot bool
 	HasSystemd bool

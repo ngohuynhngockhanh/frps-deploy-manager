@@ -208,6 +208,17 @@ To route frpc subdomain tunnels over HTTPS with this cert, add an nginx vhost
 frps `vhostHTTPPort` (9002), and set `subDomainHost = "io.vnmap3d.com"` in
 `frps.toml`.
 
+## Pre-Acceptance CI & Live Verification
+
+Run the full local pre-acceptance CI gate before merging or restarting production:
+
+```bash
+make ci           # gofmt, go vet (main + fp-multiuser), CSP & secret hygiene, Tailwind sync check, go test -race -cover (>= 78%), build + 8-scenario Playwright Chromium E2E
+make test-race    # Go race detector across all packages + third_party/fp-multiuser
+make test-e2e-ui  # build bin/frps-deploy-manager + run scripts/e2e-playwright.mjs
+make verify-live  # 100% read-only check of systemd units, /healthz, /login headers, 0600 data files, SQLite PRAGMA quick_check, and live :443 TLS expiry (>= 30d)
+```
+
 ## Known follow-ups
 
 - Deploy currently runs synchronously (~45s); a job + SSE live-log stream is a
