@@ -97,3 +97,49 @@ func TestMasterKeyPermissionsEnforced(t *testing.T) {
 		t.Fatalf("new key mode = %o, want 0600", perm)
 	}
 }
+
+func TestLoadOrCreateSealerErrorsAndTamper(t *testing.T) {
+	dir := t.TempDir()
+
+	// Wrong key length (16 bytes instead of 32).
+	shortKey := filepath.Join(dir, "short.key")
+	if err := os.WriteFile(shortKey, bytes.Repeat([]byte{0x11}, 16), 0o600); err != nil {
+		t.Fatalf("write short key: %v", err)
+	}
+	if _, err := LoadOrCreateSealer(shortKey); err == nil {
+		t.Fatal("expected error for 16-byte master key")
+	}
+
+	// keyPath pointing to a directory fails on ReadFile.
+	if _, err := LoadOrCreateSealer(dir); err == nil {
+		t.Fatal("expected error when keyPath is a directory")
+	}
+
+	// Parent path is a regular file so MkdirAll fails.
+	blocker := filepath.Join(dir, "file-not-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	if _, err := LoadOrCreateSealer(filepath.Join(blocker, "master.key")); err == nil {
+		t.Fatal("expected error when parent directory cannot be created")
+	}
+
+	// Tampered ciphertext fails OpenWithAAD and Open.
+	s, err := LoadOrCreateSealer(filepath.Join(dir, "valid.key"))
+	if err != nil {
+		t.Fatalf("LoadOrCreateSealer: %v", err)
+	}
+	aad := []byte("servers.cf_token")
+	blob, err := s.SealWithAAD([]byte("secret-value"), aad)
+	if err != nil {
+		t.Fatalf("SealWithAAD: %v", err)
+	}
+	tampered := append([]byte(nil), blob...)
+	tampered[len(tampered)-1] ^= 0xff
+	if _, err := s.OpenWithAAD(tampered, aad); err == nil {
+		t.Fatal("expected tampered blob to fail OpenWithAAD")
+	}
+	if _, err := s.OpenWithAAD([]byte("short"), aad); err == nil {
+		t.Fatal("expected short blob to fail OpenWithAAD")
+	}
+}

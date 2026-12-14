@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +44,13 @@ func TestSeedAdminRandomAndExplicit(t *testing.T) {
 	}
 	if _, _, err := m2.Login("admin", "explicit-secret-pw", "127.0.0.1"); err != nil {
 		t.Fatalf("login with explicit seeded password failed: %v", err)
+	}
+	// Calling SeedAdmin again when users exist must be a no-op.
+	if err := m2.SeedAdmin("admin", "different-pw"); err != nil {
+		t.Fatalf("SeedAdmin no-op: %v", err)
+	}
+	if _, _, err := m2.Login("admin", "different-pw", "127.0.0.1"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected existing admin password preserved, got %v", err)
 	}
 }
 
@@ -227,5 +236,259 @@ func TestSweepExpired(t *testing.T) {
 	}
 	if _, err := st.GetSession(tok); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected DB session swept, got %v", err)
+	}
+}
+
+func TestLogoutInvalidateUserAndCookieHelpers(t *testing.T) {
+	st, m := testAuthStore(t)
+	hash, _ := crypto.HashPassword("pw")
+	_, _ = st.CreateAppUser("admin", hash, store.RoleAdmin, false)
+	_, _ = st.CreateAppUser("mgr", hash, store.RoleManager, false)
+
+	tokAdmin, _, err := m.Login("admin", "pw", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("login admin: %v", err)
+	}
+	tokMgr1, _, _ := m.Login("mgr", "pw", "127.0.0.1")
+	tokMgr2, _, _ := m.Login("mgr", "pw", "127.0.0.1")
+
+	// CookieValue & SessionUser on request with valid cookie vs missing cookie.
+	reqValid := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqValid.AddCookie(&http.Cookie{Name: CookieName, Value: tokAdmin})
+	if got := CookieValue(reqValid); got != tokAdmin {
+		t.Fatalf("CookieValue = %q, want %q", got, tokAdmin)
+	}
+	if got := m.SessionUser(reqValid); got != "admin" {
+		t.Fatalf("SessionUser = %q, want admin", got)
+	}
+	reqMissing := httptest.NewRequest(http.MethodGet, "/", nil)
+	if got := CookieValue(reqMissing); got != "" {
+		t.Fatalf("CookieValue missing = %q, want empty", got)
+	}
+	if got := m.SessionUser(reqMissing); got != "" {
+		t.Fatalf("SessionUser missing = %q, want empty", got)
+	}
+
+	// ClearSessionCookie sets MaxAge=-1.
+	wClear := httptest.NewRecorder()
+	ClearSessionCookie(wClear)
+	if sc := wClear.Header().Get("Set-Cookie"); !strings.Contains(sc, CookieName+"=") || !strings.Contains(sc, "Max-Age=0") {
+		t.Fatalf("ClearSessionCookie header = %q", sc)
+	}
+
+	// Logout clears tokAdmin from cache and DB.
+	m.Logout(tokAdmin)
+	if m.SessionUser(reqValid) != "" {
+		t.Fatal("expected SessionUser empty after Logout")
+	}
+	if _, err := st.GetSession(tokAdmin); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected DB session deleted on Logout, got %v", err)
+	}
+
+	// InvalidateUser removes all sessions for mgr from cache and DB.
+	m.InvalidateUser("mgr")
+	if _, ok := m.lookup(tokMgr1); ok {
+		t.Fatal("expected mgr session 1 invalidated")
+	}
+	if _, ok := m.lookup(tokMgr2); ok {
+		t.Fatal("expected mgr session 2 invalidated")
+	}
+	if _, err := st.GetSession(tokMgr1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected mgr DB session 1 deleted, got %v", err)
+	}
+}
+
+func TestMiddlewareContextHelpersAndCSRF(t *testing.T) {
+	st, m := testAuthStore(t)
+	hash, _ := crypto.HashPassword("pw")
+	admin, err := st.CreateAppUser("admin", hash, store.RoleAdmin, false)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	mgr, err := st.CreateAppUser("mgr", hash, store.RoleManager, true)
+	if err != nil {
+		t.Fatalf("create mgr: %v", err)
+	}
+
+	// Unauthenticated context helpers return zero values.
+	bareReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	if CurrentUser(bareReq) != "" || CurrentUserID(bareReq) != 0 || CurrentRole(bareReq) != "" ||
+		IsAdmin(bareReq) || CSRFToken(bareReq) != "" || MustChangePassword(bareReq) {
+		t.Fatal("expected zero values for unauthenticated request context")
+	}
+
+	var gotUser, gotRole, gotCSRF string
+	var gotID int64
+	var gotAdmin, gotMustChange bool
+	handler := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser = CurrentUser(r)
+		gotID = CurrentUserID(r)
+		gotRole = CurrentRole(r)
+		gotAdmin = IsAdmin(r)
+		gotCSRF = CSRFToken(r)
+		gotMustChange = MustChangePassword(r)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Unauthenticated normal browser request -> 303 /login.
+	wBrowserUnauth := httptest.NewRecorder()
+	handler.ServeHTTP(wBrowserUnauth, httptest.NewRequest(http.MethodGet, "/servers", nil))
+	if wBrowserUnauth.Code != http.StatusSeeOther || wBrowserUnauth.Header().Get("Location") != "/login" {
+		t.Fatalf("unauth browser: code=%d loc=%q", wBrowserUnauth.Code, wBrowserUnauth.Header().Get("Location"))
+	}
+
+	tok, csrf, err := m.Login("admin", "pw", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// Valid GET populates all context helpers.
+	reqOK := httptest.NewRequest(http.MethodGet, "/servers", nil)
+	reqOK.AddCookie(&http.Cookie{Name: CookieName, Value: tok})
+	wOK := httptest.NewRecorder()
+	handler.ServeHTTP(wOK, reqOK)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("authenticated GET code = %d", wOK.Code)
+	}
+	if gotUser != "admin" || gotID != admin.ID || gotRole != store.RoleAdmin || !gotAdmin || gotCSRF != csrf || gotMustChange {
+		t.Fatalf("context mismatch: user=%q id=%d role=%q admin=%v csrf=%q mustChange=%v",
+			gotUser, gotID, gotRole, gotAdmin, gotCSRF, gotMustChange)
+	}
+
+	// Mutating request without CSRF -> 403.
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		reqBad := httptest.NewRequest(method, "/servers/1", nil)
+		reqBad.AddCookie(&http.Cookie{Name: CookieName, Value: tok})
+		wBad := httptest.NewRecorder()
+		handler.ServeHTTP(wBad, reqBad)
+		if wBad.Code != http.StatusForbidden {
+			t.Fatalf("%s missing CSRF: code=%d, want 403", method, wBad.Code)
+		}
+	}
+
+	// Mutating request with invalid CSRF -> 403.
+	reqWrongCSRF := httptest.NewRequest(http.MethodPost, "/servers/1", nil)
+	reqWrongCSRF.AddCookie(&http.Cookie{Name: CookieName, Value: tok})
+	reqWrongCSRF.Header.Set("X-CSRF-Token", "wrong-token")
+	wWrongCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(wWrongCSRF, reqWrongCSRF)
+	if wWrongCSRF.Code != http.StatusForbidden {
+		t.Fatalf("invalid CSRF header: code=%d, want 403", wWrongCSRF.Code)
+	}
+
+	// Mutating request with valid X-CSRF-Token header -> 200.
+	reqHeaderCSRF := httptest.NewRequest(http.MethodPost, "/servers/1", nil)
+	reqHeaderCSRF.AddCookie(&http.Cookie{Name: CookieName, Value: tok})
+	reqHeaderCSRF.Header.Set("X-CSRF-Token", csrf)
+	wHeaderCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(wHeaderCSRF, reqHeaderCSRF)
+	if wHeaderCSRF.Code != http.StatusOK {
+		t.Fatalf("valid CSRF header: code=%d, want 200", wHeaderCSRF.Code)
+	}
+
+	// Mutating request with valid _csrf form field -> 200.
+	form := url.Values{"_csrf": {csrf}}
+	reqFormCSRF := httptest.NewRequest(http.MethodPost, "/servers/1", strings.NewReader(form.Encode()))
+	reqFormCSRF.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqFormCSRF.AddCookie(&http.Cookie{Name: CookieName, Value: tok})
+	wFormCSRF := httptest.NewRecorder()
+	handler.ServeHTTP(wFormCSRF, reqFormCSRF)
+	if wFormCSRF.Code != http.StatusOK {
+		t.Fatalf("valid _csrf form: code=%d, want 200", wFormCSRF.Code)
+	}
+
+	// User with mustChange=true is allowed on /change-password and /logout, and MustChangePassword(r) is true.
+	tokMgr, _, err := m.Login("mgr", "pw", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("login mgr: %v", err)
+	}
+	for _, allowed := range []string{"/change-password", "/logout"} {
+		reqAllow := httptest.NewRequest(http.MethodGet, allowed, nil)
+		reqAllow.AddCookie(&http.Cookie{Name: CookieName, Value: tokMgr})
+		wAllow := httptest.NewRecorder()
+		handler.ServeHTTP(wAllow, reqAllow)
+		if wAllow.Code != http.StatusOK || !gotMustChange || gotID != mgr.ID || gotAdmin {
+			t.Fatalf("%s for mustChange mgr: code=%d mustChange=%v id=%d admin=%v",
+				allowed, wAllow.Code, gotMustChange, gotID, gotAdmin)
+		}
+	}
+}
+
+func TestLookupExpiryAndConcurrentColdRehydration(t *testing.T) {
+	st, m := testAuthStore(t)
+	now := time.Unix(1700000000, 0)
+	m.now = func() time.Time { return now }
+
+	hash, _ := crypto.HashPassword("pw")
+	_, _ = st.CreateAppUser("admin", hash, store.RoleAdmin, false)
+
+	tok, _, err := m.Login("admin", "pw", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// Empty token fails immediately.
+	if _, ok := m.lookup(""); ok {
+		t.Fatal("expected lookup(\"\") to return false")
+	}
+
+	// Concurrent cold rehydration on fresh manager after >15m triggers sliding persist.
+	now2 := now.Add(20 * time.Minute)
+	mCold := NewManager(st)
+	mCold.now = func() time.Time { return now2 }
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if s, ok := mCold.lookup(tok); !ok || s.username != "admin" {
+				t.Errorf("concurrent cold lookup failed: ok=%v", ok)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Expired session in memory cache is evicted from cache and DB.
+	now2 = now2.Add(sessionTTL + time.Second)
+	if _, ok := mCold.lookup(tok); ok {
+		t.Fatal("expected expired cached session to fail")
+	}
+	if _, err := st.GetSession(tok); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected expired session removed from DB, got %v", err)
+	}
+
+	// Expired session in DB during cold rehydration is deleted and fails closed.
+	expiredDBKey := "expired-db-key"
+	_ = st.SaveSession(store.Session{Token: expiredDBKey, Username: "admin", CSRF: "c", ExpiresAt: now2.Unix() - 10})
+	mCold2 := NewManager(st)
+	mCold2.now = func() time.Time { return now2 }
+	if _, ok := mCold2.lookup(expiredDBKey); ok {
+		t.Fatal("expected expired DB session on cold lookup to fail")
+	}
+	if _, err := st.GetSession(expiredDBKey); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected expired DB session deleted, got %v", err)
+	}
+}
+
+func TestRateLimitWindowExpiry(t *testing.T) {
+	st, m := testAuthStore(t)
+	now := time.Unix(1700000000, 0)
+	m.now = func() time.Time { return now }
+
+	hash, _ := crypto.HashPassword("pw")
+	_, _ = st.CreateAppUser("admin", hash, store.RoleAdmin, false)
+
+	for i := 0; i < maxAttempts; i++ {
+		_, _, _ = m.Login("admin", "bad", "198.51.100.9")
+	}
+	if _, _, err := m.Login("admin", "pw", "198.51.100.9"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected rate limited, got %v", err)
+	}
+
+	// Advancing past attemptWindow resets both per-account and per-IP counters.
+	now = now.Add(attemptWindow + time.Second)
+	if tok, _, err := m.Login("admin", "pw", "198.51.100.9"); err != nil || tok == "" {
+		t.Fatalf("expected login to succeed after window expiry, got err=%v", err)
 	}
 }

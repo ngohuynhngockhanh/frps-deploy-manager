@@ -127,3 +127,31 @@ func TestRequestIsHTTPS(t *testing.T) {
 		t.Fatal("expected true when FDM_COOKIE_SECURE=1")
 	}
 }
+
+func TestProxyEdgeCases(t *testing.T) {
+	t.Setenv("FDM_TRUSTED_PROXIES", " , invalid-cidr/99, 10.20.30.40 ")
+
+	// RemoteAddr without port and exact IP match in FDM_TRUSTED_PROXIES.
+	r := httptest.NewRequest("GET", "http://example.test/", nil)
+	r.RemoteAddr = "10.20.30.40"
+	r.Header.Set("X-Forwarded-For", " , 203.0.113.15, ")
+	if got := ClientIP(r); got != "203.0.113.15" {
+		t.Fatalf("ClientIP = %q, want 203.0.113.15", got)
+	}
+
+	// All XFF hops are trusted proxies -> falls back to peer host.
+	rAllTrusted := httptest.NewRequest("GET", "http://example.test/", nil)
+	rAllTrusted.RemoteAddr = "127.0.0.1:8080"
+	rAllTrusted.Header.Set("X-Forwarded-For", "127.0.0.1, 10.20.30.40")
+	if got := ClientIP(rAllTrusted); got != "127.0.0.1" {
+		t.Fatalf("ClientIP all trusted = %q, want 127.0.0.1", got)
+	}
+
+	// Invalid RemoteAddr returns raw host string.
+	rBadPeer := httptest.NewRequest("GET", "http://example.test/", nil)
+	rBadPeer.RemoteAddr = "invalid-peer"
+	rBadPeer.Header.Set("X-Forwarded-For", "203.0.113.15")
+	if got := ClientIP(rBadPeer); got != "invalid-peer" {
+		t.Fatalf("ClientIP bad peer = %q, want invalid-peer", got)
+	}
+}
