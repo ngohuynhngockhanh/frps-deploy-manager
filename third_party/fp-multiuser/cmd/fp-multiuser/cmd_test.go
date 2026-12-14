@@ -48,3 +48,38 @@ func TestParseTokensFromFileMissing(t *testing.T) {
 		t.Fatal("expected error for missing token file")
 	}
 }
+
+func resetRootCmdState(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		showVersion = false
+		bindAddr = "127.0.0.1:7200"
+		tokenFile = "./tokens"
+		rootCmd.SetArgs(nil)
+	})
+}
+
+func TestRootCmdVersionAndExecute(t *testing.T) {
+	resetRootCmdState(t)
+	rootCmd.SetArgs([]string{"--version"})
+	Execute()
+}
+
+func TestRootCmdMissingTokenFileAndBadBindAddr(t *testing.T) {
+	resetRootCmdState(t)
+	missing := filepath.Join(t.TempDir(), "no-such-tokens.txt")
+	rootCmd.SetArgs([]string{"--token_file", missing})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected error for missing token file")
+	}
+
+	valid := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := os.WriteFile(valid, []byte("alice=tok1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	showVersion = false
+	rootCmd.SetArgs([]string{"--token_file", valid, "--bind_addr", "127.0.0.1:-1"})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("expected listen error for invalid port")
+	}
+}

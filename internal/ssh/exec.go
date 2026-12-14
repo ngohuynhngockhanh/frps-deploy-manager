@@ -63,6 +63,9 @@ func (c *Client) RunContext(ctx context.Context, cmd string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	if c == nil || c.ssh == nil {
+		return Result{}, errors.New("ssh client is closed")
+	}
 	sess, err := c.ssh.NewSession()
 	if err != nil {
 		return Result{}, err
