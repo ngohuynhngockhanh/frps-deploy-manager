@@ -347,10 +347,26 @@ type ctxKey int
 
 const userKey ctxKey = 0
 
-// Middleware requires a valid session; otherwise redirects browsers to /login
-// (or sets HX-Redirect for HTMX requests) and returns 401 for /api requests.
+// Middleware requires a valid session (or an fdm_ak_ Admin API key); otherwise
+// redirects browsers to /login (or sets HX-Redirect for HTMX requests) and
+// returns 401 for /api requests.
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawKey, hasPrefix, hasHeader := extractAPIKey(r)
+		if hasPrefix {
+			ui, ok := m.authenticateAPIKey(rawKey, ClientIP(r))
+			if !ok {
+				writeUnauthorized(w, r)
+				return
+			}
+			if r.URL.Path == "/change-password" || r.URL.Path == "/logout" {
+				http.Error(w, "forbidden for API key", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, ui)))
+			return
+		}
+
 		c, _ := r.Cookie(CookieName)
 		var tok string
 		if c != nil {
@@ -358,8 +374,13 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		}
 		s, ok := m.lookup(tok)
 		if !ok {
+			if hasHeader {
+				m.recordIPFailure(ClientIP(r))
+				writeUnauthorized(w, r)
+				return
+			}
 			if isAPI(r) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				writeUnauthorized(w, r)
 			} else if r.Header.Get("HX-Request") == "true" {
 				w.Header().Set("HX-Redirect", "/login")
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -385,6 +406,52 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(withUser(r, s)))
 	})
+}
+
+func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}` + "\n"))
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
+func extractAPIKey(r *http.Request) (rawKey string, hasPrefix bool, hasBearerOrKeyHeader bool) {
+	if v := strings.TrimSpace(r.Header.Get("X-API-Key")); v != "" {
+		return v, strings.HasPrefix(v, store.APIKeyPrefix), true
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("Authorization")); len(hdr) > 7 && strings.EqualFold(hdr[:7], "Bearer ") {
+		if v := strings.TrimSpace(hdr[7:]); v != "" {
+			return v, strings.HasPrefix(v, store.APIKeyPrefix), true
+		}
+	}
+	return "", false, false
+}
+
+func (m *Manager) authenticateAPIKey(rawKey, ip string) (userInfo, bool) {
+	if m.ipRateLimited(ip) {
+		return userInfo{}, false
+	}
+	ak, u, err := m.store.GetAPIKeyByRaw(rawKey)
+	if err != nil {
+		m.recordIPFailure(ip)
+		return userInfo{}, false
+	}
+	m.clearIP(ip)
+	nowUnix := m.currentTime().Unix()
+	if ak.LastUsedAt == 0 || nowUnix-ak.LastUsedAt >= 300 {
+		_ = m.store.TouchAPIKeyLastUsed(ak.ID, nowUnix)
+	}
+	return userInfo{
+		id:        u.ID,
+		name:      u.Username,
+		role:      u.Role,
+		apiKeyID:  ak.ID,
+		viaAPIKey: true,
+	}, true
 }
 
 // SetSessionCookie writes the session cookie.
@@ -617,6 +684,20 @@ type userInfo struct {
 	role       string
 	csrf       string
 	mustChange bool
+	apiKeyID   int64
+	viaAPIKey  bool
+}
+
+// IsAPIKeyAuth reports whether the current request authenticated via an Admin API key.
+func IsAPIKeyAuth(r *http.Request) bool {
+	v, _ := r.Context().Value(userKey).(userInfo)
+	return v.viaAPIKey
+}
+
+// CurrentAPIKeyID returns the API key ID used for the current request, or 0.
+func CurrentAPIKeyID(r *http.Request) int64 {
+	v, _ := r.Context().Value(userKey).(userInfo)
+	return v.apiKeyID
 }
 
 func withUser(r *http.Request, s session) context.Context {

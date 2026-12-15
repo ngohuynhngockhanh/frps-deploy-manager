@@ -80,6 +80,19 @@ func NewRouter(d Deps) http.Handler {
 	protected.HandleFunc("POST /accounts/{id}/delete", requireAdmin(d.accountDelete))
 	protected.HandleFunc("POST /accounts/{id}/password", requireAdmin(d.accountPassword))
 	protected.HandleFunc("POST /accounts/{id}/servers", requireAdmin(d.accountServers))
+	protected.HandleFunc("POST /accounts/api-keys", requireAdmin(d.apiKeyCreate))
+	protected.HandleFunc("POST /accounts/api-keys/{id}/delete", requireAdmin(d.apiKeyDelete))
+	// JSON REST API (cookie session or Admin API key).
+	protected.HandleFunc("GET /api/v1/whoami", d.apiWhoami)
+	protected.HandleFunc("GET /api/v1/servers", d.apiServersList)
+	protected.HandleFunc("GET /api/v1/servers/{id}", d.apiServerGet)
+	protected.HandleFunc("GET /api/v1/servers/{id}/status", d.apiServerStatus)
+	protected.HandleFunc("GET /api/v1/servers/{id}/proxies", requireAdminAPI(d.apiServerProxies))
+	protected.HandleFunc("GET /api/v1/servers/{id}/frp-users", d.apiFrpUsersList)
+	protected.HandleFunc("POST /api/v1/servers/{id}/frp-users", d.apiFrpUserAdd)
+	protected.HandleFunc("POST /api/v1/servers/{id}/frp-users/{uid}/rotate", d.apiFrpUserRotate)
+	protected.HandleFunc("DELETE /api/v1/servers/{id}/frp-users/{uid}", d.apiFrpUserDelete)
+	protected.HandleFunc("POST /api/v1/servers/{id}/frp-users/{uid}/delete", d.apiFrpUserDelete)
 	// frps dashboard reverse proxy (Basic-auth injected). /api/* is the frp
 	// dashboard SPA's API namespace, unused by this admin UI.
 	protected.HandleFunc("/dash/", requireAdmin(d.dashProxy))
@@ -98,7 +111,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		if auth.RequestIsHTTPS(r) {
 			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
-		if strings.HasPrefix(r.URL.Path, "/dash/") || strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/dash/") || (strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/v1/")) {
 			h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
 		} else {
 			h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")

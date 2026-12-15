@@ -53,6 +53,23 @@ Password reset and account deletion invalidate all cached and persisted
 sessions for that username. New accounts are always created as managers even
 if a crafted request submits `role=admin`.
 
+### Admin API keys and `/api/v1/*`
+
+Programmatic automation authenticates via `Authorization: Bearer fdm_ak_...`
+or `X-API-Key: fdm_ak_...`. Raw keys carry 192 bits of entropy (`fdm_ak_` +
+48 hex chars), are displayed only once at creation, and are stored as SHA-256
+digests in `api_keys` bound to the `admin` user.
+
+- Valid `fdm_ak_` keys verify against the SHA-256 digest in constant time,
+  fail closed if the bound user is not `admin`, feed the per-IP rate limiter on
+  failures, and throttle `last_used_at` updates (5-minute window).
+- Browser-only account/session mutations (`/accounts*` mutating handlers,
+  `/change-password`, `/logout`) reject API-key-authenticated requests with HTTP
+  `403` so API keys cannot add operators or mint/revoke keys.
+- `/api/v1/servers` and `/api/v1/servers/{id}` never serialize stored secrets
+  (`dashPassword`, `cfToken`, `cfToken2`, `keyRef`, `hostKey`). `/api/v1/*`
+  responses keep the strict control-plane CSP and set `Cache-Control: no-store`.
+
 ## NAT safety
 
 Each server stores:

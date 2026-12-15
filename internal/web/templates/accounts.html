@@ -100,5 +100,72 @@
       </form>
     </aside>
   </div>
+
+  <section class="panel mt-4" id="api-keys-panel">
+    <header class="section-head">
+      <div>
+        <h2>Admin API Keys (<code>/api/v1/*</code>)</h2>
+        <p class="muted">Dùng cho tích hợp tự động (<code>Authorization: Bearer fdm_ak_...</code> hoặc header <code>X-API-Key</code>). Chỉ hiển thị key đầy đủ một lần khi tạo.</p>
+      </div>
+      <span class="section-count tabular-nums">{{len .Data.APIKeys}} key</span>
+    </header>
+
+    {{if .Data.NewAPIKey}}
+    <div class="credential-banner">
+      <span class="cred-icon">✓</span>
+      <div class="cred-body">
+        <strong>Admin API Key mới cho <code>{{.Data.NewAPIKey.Name}}</code> — hãy lưu vào <code>.env</code> ngay (không thể xem lại)</strong>
+        <div class="tok-row">
+          <code class="tok">{{.Data.NewAPIKey.RawKey}}</code>
+          <button class="copy-btn" type="button" data-copy="{{.Data.NewAPIKey.RawKey}}" aria-label="Sao chép API key">Chép</button>
+        </div>
+      </div>
+    </div>
+    {{end}}
+
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Tên</th>
+            <th>Tiền tố</th>
+            <th>Ngày tạo (Unix)</th>
+            <th>Dùng gần nhất</th>
+            <th class="th-actions">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range $k := .Data.APIKeys}}
+          <tr>
+            <td data-label="Tên"><code>{{$k.Name}}</code></td>
+            <td data-label="Tiền tố"><code>{{$k.KeyPrefix}}…</code></td>
+            <td data-label="Ngày tạo" class="tabular-nums">{{$k.CreatedAt}}</td>
+            <td data-label="Dùng gần nhất" class="tabular-nums">{{if $k.LastUsedAt}}{{$k.LastUsedAt}}{{else}}<span class="muted">Chưa dùng</span>{{end}}</td>
+            <td class="row-actions" data-label="Thao tác">
+              <form method="post"
+                    action="/accounts/api-keys/{{$k.ID}}/delete"
+                    data-confirm-title="Thu hồi Admin API key"
+                    data-confirm-message="Thu hồi API key {{$k.Name}} ({{$k.KeyPrefix}}…)? Mọi tích hợp đang dùng key này sẽ bị từ chối ngay lập tức."
+                    data-confirm-ok="Thu hồi key"
+                    data-confirm-danger="true">
+                <input type="hidden" name="_csrf" value="{{$csrf}}">
+                <button class="btn small danger" type="submit">Thu hồi</button>
+              </form>
+            </td>
+          </tr>
+          {{else}}
+          <tr><td colspan="5" class="muted">Chưa có Admin API key nào.</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+
+    <form method="post" action="/accounts/api-keys" class="create-user-form">
+      <input type="hidden" name="_csrf" value="{{$csrf}}">
+      <label><span>Tên API key</span><input name="name" autocomplete="off" placeholder="inut-fk3u-plc" required></label>
+      <div><span class="form-label">Quyền</span><div class="muted">Toàn quyền Admin cho <code>/api/v1/*</code></div></div>
+      <button class="btn primary" type="submit">Tạo API key</button>
+    </form>
+  </section>
 </div>
 {{end}}

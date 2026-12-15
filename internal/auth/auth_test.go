@@ -492,3 +492,124 @@ func TestRateLimitWindowExpiry(t *testing.T) {
 		t.Fatalf("expected login to succeed after window expiry, got err=%v", err)
 	}
 }
+
+func TestAPIKeyMiddlewareAuth(t *testing.T) {
+	st, m := testAuthStore(t)
+	now := time.Unix(1700001000, 0)
+	m.now = func() time.Time { return now }
+
+	hash, _ := crypto.HashPassword("pw")
+	admin, err := st.CreateAppUser("admin", hash, store.RoleAdmin, true)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	ak, rawKey, err := st.CreateAPIKey("inut-fk3u-plc", admin.ID)
+	if err != nil {
+		t.Fatalf("create API key: %v", err)
+	}
+
+	var gotUser, gotRole string
+	var gotID, gotKeyID int64
+	var gotAdmin, gotViaKey bool
+	handler := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser = CurrentUser(r)
+		gotID = CurrentUserID(r)
+		gotRole = CurrentRole(r)
+		gotAdmin = IsAdmin(r)
+		gotViaKey = IsAPIKeyAuth(r)
+		gotKeyID = CurrentAPIKeyID(r)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Authorization: Bearer fdm_ak_... succeeds on POST without CSRF or mustChange redirect.
+	reqBearer := httptest.NewRequest(http.MethodPost, "/api/v1/servers/2/frp-users", nil)
+	reqBearer.Header.Set("Authorization", "Bearer "+rawKey)
+	reqBearer.RemoteAddr = "198.51.100.10:1234"
+	wBearer := httptest.NewRecorder()
+	handler.ServeHTTP(wBearer, reqBearer)
+	if wBearer.Code != http.StatusOK || gotUser != "admin" || gotID != admin.ID ||
+		gotRole != store.RoleAdmin || !gotAdmin || !gotViaKey || gotKeyID != ak.ID {
+		t.Fatalf("Bearer API key failed: code=%d user=%q id=%d role=%q admin=%v viaKey=%v keyID=%d",
+			wBearer.Code, gotUser, gotID, gotRole, gotAdmin, gotViaKey, gotKeyID)
+	}
+
+	// First use updates last_used_at; immediate use within 5 minutes skips DB write.
+	loaded1, _, _ := st.GetAPIKeyByRaw(rawKey)
+	if loaded1.LastUsedAt != now.Unix() {
+		t.Fatalf("expected last_used_at=%d, got %d", now.Unix(), loaded1.LastUsedAt)
+	}
+	now = now.Add(6 * time.Minute)
+
+	// 2. X-API-Key header works too and updates last_used_at after 5 minutes.
+	reqXKey := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	reqXKey.Header.Set("X-API-Key", rawKey)
+	reqXKey.RemoteAddr = "198.51.100.11:1234"
+	wXKey := httptest.NewRecorder()
+	handler.ServeHTTP(wXKey, reqXKey)
+	if wXKey.Code != http.StatusOK {
+		t.Fatalf("X-API-Key failed: code=%d", wXKey.Code)
+	}
+	loaded2, _, _ := st.GetAPIKeyByRaw(rawKey)
+	if loaded2.LastUsedAt != now.Unix() {
+		t.Fatalf("expected throttled last_used_at=%d, got %d", now.Unix(), loaded2.LastUsedAt)
+	}
+
+	// 3. Browser-only /change-password and /logout are forbidden for API keys.
+	for _, path := range []string{"/change-password", "/logout"} {
+		reqDeny := httptest.NewRequest(http.MethodGet, path, nil)
+		reqDeny.Header.Set("X-API-Key", rawKey)
+		wDeny := httptest.NewRecorder()
+		handler.ServeHTTP(wDeny, reqDeny)
+		if wDeny.Code != http.StatusForbidden {
+			t.Fatalf("API key on %s = %d, want 403", path, wDeny.Code)
+		}
+	}
+
+	// 4. Invalid fdm_ak_ key returns JSON 401 on /api/v1/* even if a valid session cookie is also sent.
+	sessTok, _, _ := m.Login("admin", "pw", "127.0.0.1")
+	badKey := store.APIKeyPrefix + strings.Repeat("0", 48)
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	reqBad.RemoteAddr = "198.51.100.20:5555"
+	reqBad.Header.Set("Authorization", "Bearer "+badKey)
+	reqBad.AddCookie(&http.Cookie{Name: CookieName, Value: sessTok})
+	wBad := httptest.NewRecorder()
+	handler.ServeHTTP(wBad, reqBad)
+	if wBad.Code != http.StatusUnauthorized || !strings.Contains(wBad.Body.String(), `"unauthorized"`) {
+		t.Fatalf("bad fdm_ak_ key: code=%d body=%s", wBad.Code, wBad.Body.String())
+	}
+
+	// 5. Valid session cookie + non-fdm Authorization: Bearer header still works (for dashProxy test compat).
+	if err := st.SetAppUserPassword(admin.ID, hash); err != nil {
+		t.Fatalf("clear mustChange: %v", err)
+	}
+	m.InvalidateUser("admin")
+	sessTok2, _, _ := m.Login("admin", "pw", "127.0.0.1")
+	reqCoexist := httptest.NewRequest(http.MethodGet, "/api/serverinfo", nil)
+	reqCoexist.Header.Set("Authorization", "Bearer leaked-token")
+	reqCoexist.AddCookie(&http.Cookie{Name: CookieName, Value: sessTok2})
+	wCoexist := httptest.NewRecorder()
+	handler.ServeHTTP(wCoexist, reqCoexist)
+	if wCoexist.Code != http.StatusOK || gotViaKey {
+		t.Fatalf("session+non-fdm bearer failed: code=%d viaKey=%v", wCoexist.Code, gotViaKey)
+	}
+
+	// 6. Invalid non-fdm Bearer without session returns 401 and feeds IP rate limiter.
+	for i := 0; i < ipMaxAttempts; i++ {
+		rFail := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		rFail.RemoteAddr = "198.51.100.30:7777"
+		rFail.Header.Set("X-API-Key", "not-valid-key")
+		wFail := httptest.NewRecorder()
+		handler.ServeHTTP(wFail, rFail)
+		if wFail.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d code=%d, want 401", i, wFail.Code)
+		}
+	}
+	rLocked := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	rLocked.RemoteAddr = "198.51.100.30:7777"
+	rLocked.Header.Set("X-API-Key", rawKey)
+	wLocked := httptest.NewRecorder()
+	handler.ServeHTTP(wLocked, rLocked)
+	if wLocked.Code != http.StatusUnauthorized {
+		t.Fatalf("expected rate-limited IP to reject even valid API key, got %d", wLocked.Code)
+	}
+}

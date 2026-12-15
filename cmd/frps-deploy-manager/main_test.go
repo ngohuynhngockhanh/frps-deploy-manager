@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -252,4 +253,108 @@ func TestRunContextErrorPaths(t *testing.T) {
 			t.Fatalf("expected listen error, got %v", err)
 		}
 	})
+}
+
+func TestRunAdminCLI(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+
+	// Seed admin user via store.
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	hash, err := crypto.HashPassword("initial-admin-pw")
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if _, err := st.CreateAppUser("admin", hash, store.RoleAdmin, true); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	_ = st.Close()
+
+	// 1. Multiple flags rejected.
+	var out, errBuf bytes.Buffer
+	handled, err := runAdminCLI(cfg, cliOpts{listAPIKeys: true, mintAPIKey: "k1"}, &out, &errBuf)
+	if !handled || err == nil {
+		t.Fatalf("expected conflict error, got handled=%v err=%v", handled, err)
+	}
+
+	// 2. No CLI flags -> handled=false.
+	handled, err = runAdminCLI(cfg, cliOpts{}, &out, &errBuf)
+	if handled || err != nil {
+		t.Fatalf("expected no-op, got handled=%v err=%v", handled, err)
+	}
+
+	// 3. Mint API key prints ONLY raw key on stdout.
+	out.Reset()
+	errBuf.Reset()
+	handled, err = runAdminCLI(cfg, cliOpts{mintAPIKey: "inut-fk3u-plc"}, &out, &errBuf)
+	if !handled || err != nil {
+		t.Fatalf("mint-api-key failed: handled=%v err=%v stderr=%s", handled, err, errBuf.String())
+	}
+	rawKey := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(rawKey, store.APIKeyPrefix) || strings.Contains(rawKey, "\n") || len(rawKey) != len(store.APIKeyPrefix)+48 {
+		t.Fatalf("unexpected stdout raw key: %q", out.String())
+	}
+
+	// 4. List API keys shows minted key metadata (never raw key).
+	out.Reset()
+	errBuf.Reset()
+	if _, err := runAdminCLI(cfg, cliOpts{listAPIKeys: true}, &out, &errBuf); err != nil {
+		t.Fatalf("list-api-keys failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "inut-fk3u-plc") || strings.Contains(out.String(), rawKey) {
+		t.Fatalf("unexpected list output: %s", out.String())
+	}
+
+	// 5. Revoke by name and then mint+revoke by ID.
+	if _, err := runAdminCLI(cfg, cliOpts{revokeAPIKey: "inut-fk3u-plc"}, &out, &errBuf); err != nil {
+		t.Fatalf("revoke by name failed: %v", err)
+	}
+	out.Reset()
+	if _, err := runAdminCLI(cfg, cliOpts{mintAPIKey: "second-key"}, &out, &errBuf); err != nil {
+		t.Fatalf("mint second failed: %v", err)
+	}
+	st2, _ := store.Open(cfg.DBPath())
+	keys, _ := st2.ListAPIKeys()
+	_ = st2.Close()
+	if len(keys) != 1 || keys[0].Name != "second-key" {
+		t.Fatalf("expected 1 key remaining, got %+v", keys)
+	}
+	if _, err := runAdminCLI(cfg, cliOpts{revokeAPIKey: fmt.Sprintf("%d", keys[0].ID)}, &out, &errBuf); err != nil {
+		t.Fatalf("revoke by ID failed: %v", err)
+	}
+
+	// 6. Reset admin password (explicit short fails, valid clears must_change & sessions, random prints to stdout).
+	t.Setenv("FDM_NEW_ADMIN_PASSWORD", "short")
+	if _, err := runAdminCLI(cfg, cliOpts{resetAdminPassword: true}, &out, &errBuf); err == nil {
+		t.Fatal("expected short password error")
+	}
+
+	t.Setenv("FDM_NEW_ADMIN_PASSWORD", "new-admin-password-123")
+	out.Reset()
+	if _, err := runAdminCLI(cfg, cliOpts{resetAdminPassword: true}, &out, &errBuf); err != nil {
+		t.Fatalf("explicit reset-admin-password failed: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("explicit env reset should not print password to stdout, got %q", out.String())
+	}
+
+	t.Setenv("FDM_NEW_ADMIN_PASSWORD", "")
+	out.Reset()
+	if _, err := runAdminCLI(cfg, cliOpts{resetAdminPassword: true}, &out, &errBuf); err != nil {
+		t.Fatalf("random reset-admin-password failed: %v", err)
+	}
+	genPw := strings.TrimSpace(out.String())
+	if len(genPw) < 16 {
+		t.Fatalf("expected generated random password on stdout, got %q", out.String())
+	}
+	st3, _ := store.Open(cfg.DBPath())
+	u, _ := st3.GetAdminUser()
+	_ = st3.Close()
+	ok, _ := crypto.VerifyPassword(genPw, u.PwHash)
+	if !ok || u.MustChangePassword {
+		t.Fatalf("reset password verification failed: ok=%v mustChange=%v", ok, u.MustChangePassword)
+	}
 }

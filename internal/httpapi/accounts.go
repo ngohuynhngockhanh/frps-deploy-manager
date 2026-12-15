@@ -15,18 +15,36 @@ type accountRow struct {
 	ServerIDs map[int64]bool
 }
 
+type newAPIKeyBanner struct {
+	Name   string
+	RawKey string
+}
+
 type accountsView struct {
-	Accounts []accountRow
-	Servers  []store.Server // all sites, for assignment checkboxes
-	Err      string
-	Msg      string
+	Accounts  []accountRow
+	Servers   []store.Server // all sites, for assignment checkboxes
+	APIKeys   []store.APIKey
+	NewAPIKey *newAPIKeyBanner
+	Err       string
+	Msg       string
+}
+
+func requireInteractiveSession(w http.ResponseWriter, r *http.Request) bool {
+	if auth.IsAPIKeyAuth(r) {
+		http.Error(w, "forbidden — interactive admin session required", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 func (d Deps) accountsPage(w http.ResponseWriter, r *http.Request) {
-	d.renderAccounts(w, r, "", "")
+	d.renderAccounts(w, r, nil, "", "")
 }
 
 func (d Deps) accountCreate(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
 	_ = r.ParseForm()
 	username := strings.TrimSpace(r.PostFormValue("username"))
 	password := r.PostFormValue("password")
@@ -34,16 +52,16 @@ func (d Deps) accountCreate(w http.ResponseWriter, r *http.Request) {
 	// the UI/API are site-scoped managers, regardless of submitted form data.
 	role := store.RoleManager
 	if username == "" || len(password) < 8 {
-		d.renderAccounts(w, r, "Tên đăng nhập là bắt buộc và mật khẩu phải có ít nhất 8 ký tự.", "")
+		d.renderAccounts(w, r, nil, "Tên đăng nhập là bắt buộc và mật khẩu phải có ít nhất 8 ký tự.", "")
 		return
 	}
 	if hasControlChars(username) || strings.ContainsAny(username, " \t") {
-		d.renderAccounts(w, r, "Tên đăng nhập không được chứa khoảng trắng hoặc ký tự điều khiển.", "")
+		d.renderAccounts(w, r, nil, "Tên đăng nhập không được chứa khoảng trắng hoặc ký tự điều khiển.", "")
 		return
 	}
 	hash, err := crypto.HashPassword(password)
 	if err != nil {
-		d.renderAccounts(w, r, err.Error(), "")
+		d.renderAccounts(w, r, nil, err.Error(), "")
 		return
 	}
 	u, err := d.Store.CreateAppUser(username, hash, role, true) // force change of the admin-set temp password
@@ -52,91 +70,135 @@ func (d Deps) accountCreate(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(msg, "UNIQUE") {
 			msg = "Tên đăng nhập này đã tồn tại."
 		}
-		d.renderAccounts(w, r, msg, "")
+		d.renderAccounts(w, r, nil, msg, "")
 		return
 	}
 	if role == store.RoleManager {
 		_ = d.Store.SetUserServers(u.ID, formServerIDs(r))
 	}
-	d.renderAccounts(w, r, "", "Đã tạo tài khoản "+username+".")
+	d.renderAccounts(w, r, nil, "", "Đã tạo tài khoản "+username+".")
 }
 
 func (d Deps) accountDelete(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
 	id := parseInt64(r.PathValue("id"))
 	// Don't allow deleting yourself.
 	if id == auth.CurrentUserID(r) {
-		d.renderAccounts(w, r, "Bạn không thể tự xóa tài khoản của chính mình.", "")
+		d.renderAccounts(w, r, nil, "Bạn không thể tự xóa tài khoản của chính mình.", "")
 		return
 	}
 	u, err := d.Store.GetAppUser(id)
 	if err != nil {
-		d.renderAccounts(w, r, "Không tìm thấy tài khoản.", "")
+		d.renderAccounts(w, r, nil, "Không tìm thấy tài khoản.", "")
 		return
 	}
 	if u.Role == store.RoleAdmin {
-		d.renderAccounts(w, r, "Không thể xóa tài khoản quản trị gốc.", "")
+		d.renderAccounts(w, r, nil, "Không thể xóa tài khoản quản trị gốc.", "")
 		return
 	}
 	if err := d.Store.DeleteAppUser(id); err != nil {
-		d.renderAccounts(w, r, err.Error(), "")
+		d.renderAccounts(w, r, nil, err.Error(), "")
 		return
 	}
 	d.Auth.InvalidateUser(u.Username)
-	d.renderAccounts(w, r, "", "Đã xóa tài khoản "+u.Username+".")
+	d.renderAccounts(w, r, nil, "", "Đã xóa tài khoản "+u.Username+".")
 }
 
 func (d Deps) accountPassword(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
 	id := parseInt64(r.PathValue("id"))
 	u, err := d.Store.GetAppUser(id)
 	if err != nil {
-		d.renderAccounts(w, r, "Không tìm thấy tài khoản.", "")
+		d.renderAccounts(w, r, nil, "Không tìm thấy tài khoản.", "")
 		return
 	}
 	pw := r.PostFormValue("password")
 	if len(pw) < 8 {
-		d.renderAccounts(w, r, "Mật khẩu phải có ít nhất 8 ký tự.", "")
+		d.renderAccounts(w, r, nil, "Mật khẩu phải có ít nhất 8 ký tự.", "")
 		return
 	}
 	hash, err := crypto.HashPassword(pw)
 	if err != nil {
-		d.renderAccounts(w, r, err.Error(), "")
+		d.renderAccounts(w, r, nil, err.Error(), "")
 		return
 	}
 	if err := d.Store.SetAppUserPassword(id, hash); err != nil {
-		d.renderAccounts(w, r, err.Error(), "")
+		d.renderAccounts(w, r, nil, err.Error(), "")
 		return
 	}
 	d.Auth.InvalidateUser(u.Username)
-	d.renderAccounts(w, r, "", "Đã cập nhật mật khẩu cho "+u.Username+".")
+	d.renderAccounts(w, r, nil, "", "Đã cập nhật mật khẩu cho "+u.Username+".")
 }
 
 func (d Deps) accountServers(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
 	_ = r.ParseForm()
 	id := parseInt64(r.PathValue("id"))
 	if _, err := d.Store.GetAppUser(id); err != nil {
-		d.renderAccounts(w, r, "Không tìm thấy tài khoản.", "")
+		d.renderAccounts(w, r, nil, "Không tìm thấy tài khoản.", "")
 		return
 	}
 	if err := d.Store.SetUserServers(id, formServerIDs(r)); err != nil {
-		d.renderAccounts(w, r, err.Error(), "")
+		d.renderAccounts(w, r, nil, err.Error(), "")
 		return
 	}
-	d.renderAccounts(w, r, "", "Đã cập nhật phạm vi site.")
+	d.renderAccounts(w, r, nil, "", "Đã cập nhật phạm vi site.")
 }
 
-func (d Deps) renderAccounts(w http.ResponseWriter, r *http.Request, errMsg, okMsg string) {
+func (d Deps) apiKeyCreate(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
+	_ = r.ParseForm()
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	if !store.ValidAPIKeyName(name) {
+		d.renderAccounts(w, r, nil, "Tên API key chỉ được chứa chữ, số và ký tự . _ - (1–64 ký tự).", "")
+		return
+	}
+	ak, rawKey, err := d.Store.CreateAPIKey(name, auth.CurrentUserID(r))
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "UNIQUE") {
+			msg = "Tên API key này đã tồn tại."
+		}
+		d.renderAccounts(w, r, nil, msg, "")
+		return
+	}
+	d.renderAccounts(w, r, &newAPIKeyBanner{Name: ak.Name, RawKey: rawKey}, "", "Đã tạo Admin API key "+ak.Name+".")
+}
+
+func (d Deps) apiKeyDelete(w http.ResponseWriter, r *http.Request) {
+	if !requireInteractiveSession(w, r) {
+		return
+	}
+	id := parseInt64(r.PathValue("id"))
+	if err := d.Store.DeleteAPIKey(id); err != nil {
+		d.renderAccounts(w, r, nil, "Không tìm thấy API key.", "")
+		return
+	}
+	d.renderAccounts(w, r, nil, "", "Đã thu hồi API key.")
+}
+
+func (d Deps) renderAccounts(w http.ResponseWriter, r *http.Request, newKey *newAPIKeyBanner, errMsg, okMsg string) {
 	users, err := d.Store.ListAppUsers()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	servers, _ := d.Store.ListServers()
+	apiKeys, _ := d.Store.ListAPIKeys()
 	rows := make([]accountRow, 0, len(users))
 	for _, u := range users {
 		ids, _ := d.Store.UserServerIDs(u.ID)
 		rows = append(rows, accountRow{AppUser: u, ServerIDs: ids})
 	}
-	view := accountsView{Accounts: rows, Servers: servers, Err: errMsg, Msg: okMsg}
+	view := accountsView{Accounts: rows, Servers: servers, APIKeys: apiKeys, NewAPIKey: newKey, Err: errMsg, Msg: okMsg}
 	if err := d.Render.Render(w, "accounts.html", d.page(r, view)); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}

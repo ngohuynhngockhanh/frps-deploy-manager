@@ -104,7 +104,12 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 					store.AppUser
 					ServerIDs map[int64]bool
 				}
-				Servers  []store.Server
+				Servers   []store.Server
+				APIKeys   []store.APIKey
+				NewAPIKey *struct {
+					Name   string
+					RawKey string
+				}
 				Err, Msg string
 			}{
 				Accounts: []struct {
@@ -115,7 +120,12 @@ func TestTemplatesParseAndRenderAllPagesAndPartials(t *testing.T) {
 					{AppUser: store.AppUser{ID: 2, Username: "mgr", Role: "manager"}, ServerIDs: map[int64]bool{1: true}},
 				},
 				Servers: []store.Server{sampleSrv},
-				Msg:     "OK",
+				APIKeys: []store.APIKey{{ID: 1, Name: "inut-fk3u-plc", KeyPrefix: "fdm_ak_12345678", CreatedAt: 1700000000, LastUsedAt: 1700000100}},
+				NewAPIKey: &struct {
+					Name   string
+					RawKey string
+				}{Name: "inut-fk3u-plc", RawKey: "fdm_ak_0123456789abcdef"},
+				Msg: "OK",
 			},
 		}},
 	}

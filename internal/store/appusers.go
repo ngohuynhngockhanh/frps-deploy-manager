@@ -68,6 +68,15 @@ func (st *Store) GetAppUserByUsername(username string) (AppUser, error) {
 	return u, err
 }
 
+// GetAdminUser returns the oldest/root admin operator account.
+func (st *Store) GetAdminUser() (AppUser, error) {
+	u, err := scanAppUser(st.db.QueryRow(`SELECT `+appUserCols+` FROM app_users WHERE role = ? ORDER BY id LIMIT 1`, RoleAdmin))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AppUser{}, ErrNotFound
+	}
+	return u, err
+}
+
 // GetAppUser looks up an operator account by id.
 func (st *Store) GetAppUser(id int64) (AppUser, error) {
 	u, err := scanAppUser(st.db.QueryRow(`SELECT `+appUserCols+` FROM app_users WHERE id = ?`, id))

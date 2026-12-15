@@ -91,6 +91,27 @@ server so `allow_ports` and `max_ports_per_client` reach remote `frps.ini`.
   rotate/delete users they created themselves.
 - Deleting a manager preserves their FP users and transfers effective control
   to the root admin.
+- **Admin API Keys (`fdm_ak_...`)**: Created/revoked either in the interactive **Tài khoản site** UI (`/accounts`) or locally via CLI:
+  - `./bin/frps-deploy-manager --mint-api-key <name>` — prints only the raw `fdm_ak_...` token to stdout once (stored SHA-256 hashed in `api_keys`).
+  - `./bin/frps-deploy-manager --list-api-keys` — lists ID, name, prefix, creation timestamp, and `last_used_at`.
+  - `./bin/frps-deploy-manager --revoke-api-key <id-or-name>` — revokes the key immediately.
+  - `./bin/frps-deploy-manager --reset-admin-password` — resets the `admin` UI password from `FDM_NEW_ADMIN_PASSWORD` (min 8 chars) or a generated random 20-char password, clearing `must_change_password` and active UI sessions.
+
+## JSON REST API (`/api/v1/*`)
+
+Authenticate with `Authorization: Bearer fdm_ak_...` or `X-API-Key: fdm_ak_...` (or an active session cookie + CSRF token for browser requests). API keys are blocked from interactive account/password mutation endpoints (`/accounts*`, `/change-password`, `/logout`).
+
+| Method & Path | Description |
+|---|---|
+| `GET /api/v1/whoami` | Returns `username`, `role`, `authMethod` (`api_key` or `session`), `apiKeyId` |
+| `GET /api/v1/servers` | Lists accessible servers (optional filters `?domain=` and `?name=`, no secrets) |
+| `GET /api/v1/servers/{id}` | Single server metadata (pass `?live=1` to include live FRPS dashboard stats) |
+| `GET /api/v1/servers/{id}/status` | Live FRPS dashboard stats (`online`, `clientCounts`, `curConns`, `proxyTypeCounts`) |
+| `GET /api/v1/servers/{id}/proxies?type=http` | Admin-only live FRPS proxy list (`tcp`, `udp`, `http`, `https`, `stcp`, `sudp`, `xtcp`) |
+| `GET /api/v1/servers/{id}/frp-users` | Server FRPS connection metadata + owned FP users & unsealed tokens |
+| `POST /api/v1/servers/{id}/frp-users` | Create (or idempotent `{"username":"...","ensure":true}`) FP user and sync `tokens.txt` |
+| `POST /api/v1/servers/{id}/frp-users/{uid}/rotate` | Rotate FP user token (by numeric `id` or `username`) and sync `tokens.txt` |
+| `DELETE /api/v1/servers/{id}/frp-users/{uid}` | Delete FP user (by numeric `id` or `username`, also accepts `POST .../delete`) |
 
 ## Deploy a server (UI flow)
 

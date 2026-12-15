@@ -5,14 +5,18 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,13 +35,25 @@ import (
 // version is stamped at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
+type cliOpts struct {
+	mintAPIKey         string
+	listAPIKeys        bool
+	revokeAPIKey       string
+	resetAdminPassword bool
+}
+
 func main() {
 	var (
 		showVersion bool
 		addr        string
+		opts        cliOpts
 	)
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.StringVar(&addr, "addr", "", "local bind address (loopback); overrides FDM_ADDR")
+	flag.StringVar(&opts.mintAPIKey, "mint-api-key", "", "create a named Admin API key, print raw key to stdout, and exit")
+	flag.BoolVar(&opts.listAPIKeys, "list-api-keys", false, "list configured Admin API keys and exit")
+	flag.StringVar(&opts.revokeAPIKey, "revoke-api-key", "", "revoke an Admin API key by ID or name and exit")
+	flag.BoolVar(&opts.resetAdminPassword, "reset-admin-password", false, "reset admin UI password (from FDM_NEW_ADMIN_PASSWORD or random) and exit")
 	flag.Parse()
 
 	if showVersion {
@@ -50,10 +66,121 @@ func main() {
 		cfg.BindAddr = addr
 	}
 
+	handled, err := runAdminCLI(cfg, opts, os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fatal:", err)
+		os.Exit(1)
+	}
+	if handled {
+		return
+	}
+
 	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
 	}
+}
+
+func runAdminCLI(cfg config.Config, opts cliOpts, stdout, stderr io.Writer) (bool, error) {
+	actions := 0
+	if strings.TrimSpace(opts.mintAPIKey) != "" {
+		actions++
+	}
+	if opts.listAPIKeys {
+		actions++
+	}
+	if strings.TrimSpace(opts.revokeAPIKey) != "" {
+		actions++
+	}
+	if opts.resetAdminPassword {
+		actions++
+	}
+	if actions == 0 {
+		return false, nil
+	}
+	if actions > 1 {
+		return true, errors.New("specify at most one admin CLI action")
+	}
+
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return true, fmt.Errorf("create data dir: %w", err)
+	}
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		return true, fmt.Errorf("open store: %w", err)
+	}
+	defer st.Close()
+
+	switch {
+	case strings.TrimSpace(opts.mintAPIKey) != "":
+		admin, err := st.GetAdminUser()
+		if err != nil {
+			return true, fmt.Errorf("lookup admin user: %w", err)
+		}
+		ak, rawKey, err := st.CreateAPIKey(opts.mintAPIKey, admin.ID)
+		if err != nil {
+			return true, fmt.Errorf("mint API key: %w", err)
+		}
+		fmt.Fprintln(stdout, rawKey)
+		fmt.Fprintf(stderr, "minted API key id=%d name=%q prefix=%s\n", ak.ID, ak.Name, ak.KeyPrefix)
+		return true, nil
+
+	case opts.listAPIKeys:
+		keys, err := st.ListAPIKeys()
+		if err != nil {
+			return true, fmt.Errorf("list API keys: %w", err)
+		}
+		fmt.Fprintln(stdout, "ID\tNAME\tPREFIX\tCREATED_AT\tLAST_USED_AT")
+		for _, k := range keys {
+			fmt.Fprintf(stdout, "%d\t%s\t%s\t%d\t%d\n", k.ID, k.Name, k.KeyPrefix, k.CreatedAt, k.LastUsedAt)
+		}
+		return true, nil
+
+	case strings.TrimSpace(opts.revokeAPIKey) != "":
+		ref := strings.TrimSpace(opts.revokeAPIKey)
+		if id, err := strconv.ParseInt(ref, 10, 64); err == nil && id > 0 {
+			if err := st.DeleteAPIKey(id); err != nil {
+				return true, fmt.Errorf("revoke API key %q: %w", ref, err)
+			}
+		} else if err := st.DeleteAPIKeyByName(ref); err != nil {
+			return true, fmt.Errorf("revoke API key %q: %w", ref, err)
+		}
+		fmt.Fprintf(stderr, "revoked API key %q\n", ref)
+		return true, nil
+
+	case opts.resetAdminPassword:
+		admin, err := st.GetAdminUser()
+		if err != nil {
+			return true, fmt.Errorf("lookup admin user: %w", err)
+		}
+		pw := os.Getenv("FDM_NEW_ADMIN_PASSWORD")
+		generated := false
+		if pw == "" {
+			b := make([]byte, 15)
+			if _, err := rand.Read(b); err != nil {
+				return true, fmt.Errorf("generate password: %w", err)
+			}
+			pw = base64.RawURLEncoding.EncodeToString(b)
+			generated = true
+		} else if len(pw) < 8 {
+			return true, errors.New("FDM_NEW_ADMIN_PASSWORD must be at least 8 characters")
+		}
+		hash, err := crypto.HashPassword(pw)
+		if err != nil {
+			return true, fmt.Errorf("hash password: %w", err)
+		}
+		if err := st.SetAppUserPassword(admin.ID, hash); err != nil {
+			return true, fmt.Errorf("update admin password: %w", err)
+		}
+		_ = st.DeleteSessionsForUsername(admin.Username)
+		if generated {
+			fmt.Fprintln(stdout, pw)
+		}
+		fmt.Fprintf(stderr, "reset password for %q (cleared active sessions)\n", admin.Username)
+		return true, nil
+	}
+
+	return true, nil
 }
 
 func run(cfg config.Config) error {

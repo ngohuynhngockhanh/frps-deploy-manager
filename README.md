@@ -2,8 +2,8 @@
 
 Local admin tool to **deploy and manage [frps](https://github.com/fatedier/frp) (frp server)** instances on remote VPS hosts over SSH — from the operator's workstation, through a web UI.
 
-- Single Go binary, embedded UI (Go `html/template` + Tailwind + htmx).
-- Listens **loopback-only** on `127.0.0.1:2050`, behind an admin login.
+- Single Go binary, embedded UI (Go `html/template` + Tailwind + htmx) + Admin API key JSON REST API (`/api/v1/*`).
+- Listens **loopback-only** on `127.0.0.1:2050` (or trusted VPN interface), behind an admin login and optional SHA-256 hashed Admin API keys (`fdm_ak_...`).
 - Deploys frps + the [`fp-multiuser`](https://github.com/gofrp/fp-multiuser) auth plugin, manages frps users, nginx reverse-proxy, and Let's Encrypt certificates (with expiry tracking).
 - SQLite (`modernc.org/sqlite`, pure-Go) as the source of truth; remote config is rendered from the DB → idempotent re-deploys.
 
@@ -15,6 +15,17 @@ make build            # -> bin/frps-deploy-manager
 ./bin/frps-deploy-manager --version
 make run              # serve on http://127.0.0.1:2050 (initial admin password from FDM_ADMIN_INITIAL_PASSWORD or logged on first boot)
 ```
+
+## Admin CLI & `/api/v1/*` Automation
+
+```bash
+./bin/frps-deploy-manager --mint-api-key <name>   # create Admin API key (fdm_ak_...)
+./bin/frps-deploy-manager --list-api-keys         # list keys (prefix + usage metadata)
+./bin/frps-deploy-manager --revoke-api-key <ref>  # revoke by ID or name
+./bin/frps-deploy-manager --reset-admin-password  # reset UI admin password (FDM_NEW_ADMIN_PASSWORD or random)
+```
+
+Authenticate HTTP requests to `/api/v1/*` with `Authorization: Bearer fdm_ak_...` or `X-API-Key: fdm_ak_...`. See `docs/runbook.md` for endpoints and payload formats.
 
 ## Layout
 
